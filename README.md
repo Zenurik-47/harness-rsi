@@ -4,6 +4,7 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 
 - 仓库：https://github.com/Zenurik-47/harness-rsi
 - 设计文档（仓库外）：`E:/Documents/RSI/方案文档/Harness落地实施方案_V0-V2.md`
+- 组会演示指南：[docs/演示指南.md](docs/演示指南.md)（项目现状、三幕脚本、Q&A、排障）
 - 上游论文与数据项目：`E:/Documents/Biostats_project`（不随本仓库分发）
 
 范围声明：
