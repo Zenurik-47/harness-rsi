@@ -5,6 +5,7 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 - 仓库：https://github.com/Zenurik-47/harness-rsi
 - 设计文档（仓库外）：`E:/Documents/RSI/方案文档/Harness落地实施方案_V0-V2.md`
 - 组会演示指南：[docs/演示指南.md](docs/演示指南.md)（项目现状、三幕脚本、Q&A、排障）
+- 全流程追踪：[docs/全流程追踪.md](docs/全流程追踪.md)（12 环节、提示词原文、产物落点、trace 命令）
 - 上游论文与数据项目：`E:/Documents/Biostats_project`（不随本仓库分发）
 
 范围声明：
@@ -18,11 +19,12 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 ```bash
 cd E:/Documents/RSI/codes/harness-rsi
 python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
-python -m tests.run_tests                 # 29 项单元/集成测试
+python -m tests.run_tests                 # 31 项单元/集成测试
 ```
 
 单幕：`python -m harness demo --scenario S2`。每次运行把 episode 写到 `.tmp/out/ep_<场景>_<时间>.json`，可用
-`python -m harness verify --episode .tmp/out/ep_S2_xxx.json` 重新渲染。
+`python -m harness verify --episode .tmp/out/ep_S2_xxx.json` 重新渲染，或用
+`python -m harness trace --episode .tmp/out/ep_S2_xxx.json --step t4` 按环节追踪。
 
 ## 三幕演示看什么
 

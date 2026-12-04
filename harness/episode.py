@@ -37,6 +37,7 @@ class Episode:
     def save(self, out_dir: str) -> str:
         os.makedirs(out_dir, exist_ok=True)
         path = os.path.join(out_dir, f"{self.id}.json")
+        self.report["episode_path"] = path
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(self.to_dict(), fh, ensure_ascii=False, indent=1)
         return path

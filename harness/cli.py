@@ -40,6 +40,14 @@ def cmd_verify(args) -> int:
     return 1 if any(v.get("status") == "fail" for v in episode.verdicts.values()) else 0
 
 
+def cmd_trace(args) -> int:
+    from .episode import Episode
+    from .trace import render_trace
+    episode = Episode.load(args.episode)
+    print(render_trace(episode, full=args.full, only=args.step, episode_path=args.episode))
+    return 0
+
+
 def cmd_dict(args) -> int:
     from .dict.ingest import ingest_file
     from .dict.model import load_dictionary, save_dictionary
@@ -108,6 +116,13 @@ def main(argv=None) -> int:
     p_verify = sub.add_parser("verify", help="re-render a recorded episode")
     p_verify.add_argument("--episode", required=True)
     p_verify.set_defaults(func=cmd_verify)
+
+    p_trace = sub.add_parser("trace", help="explain a recorded episode step by step")
+    p_trace.add_argument("--episode", required=True)
+    p_trace.add_argument("--full", action="store_true", help="print full protocol/SQL")
+    p_trace.add_argument("--step", default=None,
+                         help="task|t1|t2|gate|t3|data|t4|verify|l1|t5|final|trace|map")
+    p_trace.set_defaults(func=cmd_trace)
 
     p_dict = sub.add_parser("dict", help="dictionary ingestion")
     p_dict.add_argument("action", choices=["ingest", "review"])
