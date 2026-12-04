@@ -45,7 +45,7 @@ def sequences_for(scenario: str) -> dict:
 
 
 def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",
-                 backend_name: str = "scripted") -> object:
+                 backend_name: str = "scripted", on_step=None) -> object:
     config = config or {}
     dictionary_path = config.get("dict", {}).get("path", str(ROOT / "knowledge" / "seer_vars.json"))
     dictionary = load_dictionary(dictionary_path)
@@ -75,6 +75,6 @@ def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",
         tools, dictionary, data_dict, memory=memory, out_dir=out_dir,
         max_rounds=int(vers.get("max_l1_rounds", 3)),
         max_patches=int(vers.get("max_patches", 3)),
-        backend_name=backend_name,
+        backend_name=backend_name, on_step=on_step,
     )
     return controller.run(task, scenario)

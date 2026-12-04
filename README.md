@@ -18,9 +18,12 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 
 ```bash
 cd E:/Documents/RSI/codes/harness-rsi
+python -m harness walk --scenario S2      # 交互式逐步演示：每步暂停，Enter 继续，d 详情，p 提示词
 python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
-python -m tests.run_tests                 # 31 项单元/集成测试
+python -m tests.run_tests                 # 34 项单元/集成测试
 ```
+
+现场讲解用 `python -m harness walk --scenario S2`：T1、T2、V0 门、T3、合成队列、T4、三层验证、每轮 L1、T5、终验、落盘都会停住；`s` 可在验证失败时跳过修复，直接看失败版终验。
 
 单幕：`python -m harness demo --scenario S2`。每次运行把 episode 写到 `.tmp/out/ep_<场景>_<时间>.json`，可用
 `python -m harness verify --episode .tmp/out/ep_S2_xxx.json` 重新渲染，或用
@@ -99,9 +102,9 @@ python -m harness dict review
 
 ## 测试与验收
 
-`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、episode 落盘回读。
+`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、walk 逐屏与跳过修复、episode 落盘回读。
 
-当前实测：29/29 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
+当前实测：34/34 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
 
 ## 已知限制
 

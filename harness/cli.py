@@ -48,6 +48,13 @@ def cmd_trace(args) -> int:
     return 0
 
 
+def cmd_walk(args) -> int:
+    from .walk import run
+    config = _load_config(args.config)
+    out_dir = args.out or str(ROOT / ".tmp" / "out")
+    return run(args.scenario, out_dir, args.backend, config)
+
+
 def cmd_dict(args) -> int:
     from .dict.ingest import ingest_file
     from .dict.model import load_dictionary, save_dictionary
@@ -123,6 +130,13 @@ def main(argv=None) -> int:
     p_trace.add_argument("--step", default=None,
                          help="task|t1|t2|gate|t3|data|t4|verify|l1|t5|final|trace|map")
     p_trace.set_defaults(func=cmd_trace)
+
+    p_walk = sub.add_parser("walk", help="interactive case walkthrough; stops at every step")
+    p_walk.add_argument("--scenario", choices=["S1", "S2", "S3"], default="S2")
+    p_walk.add_argument("--out", default=None)
+    p_walk.add_argument("--config", default=None)
+    p_walk.add_argument("--backend", choices=["scripted", "http"], default="scripted")
+    p_walk.set_defaults(func=cmd_walk)
 
     p_dict = sub.add_parser("dict", help="dictionary ingestion")
     p_dict.add_argument("action", choices=["ingest", "review"])

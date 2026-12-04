@@ -65,6 +65,9 @@ def render(episode: Episode) -> str:
             if "refused" in item:
                 lines.append(f"  round {item['round']}: 拒绝执行（{item['refused']}）")
                 continue
+            if "skipped" in item:
+                lines.append(f"  round {item['round']}: 操作者跳过修复（{item['skipped']}）")
+                continue
             if "early_stop" in item:
                 lines.append(f"  round {item['round']}: 早停（同码重复 {item['early_stop']}）")
                 continue
