@@ -1,0 +1,21 @@
+{
+  "backend": "scripted",
+  "http": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "local-model",
+    "api_key_env": "HARNESS_API_KEY",
+    "timeout_s": 120
+  },
+  "tte": {
+    "base_url": "https://tteagent.com/api",
+    "api_key_env": "TTE_API_KEY"
+  },
+  "dict": {
+    "path": "knowledge/seer_vars.json",
+    "budget_tokens": 1500
+  },
+  "verifier": {
+    "max_l1_rounds": 3,
+    "max_patches": 3
+  }
+}

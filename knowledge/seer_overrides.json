@@ -1,0 +1,56 @@
+{
+  "_comment": "Manual curation for the demo variables. Applied after PDF parse; provenance keeps the PDF page.",
+  "Sex": {
+    "sql_name": "Sex",
+    "dtype": "categorical",
+    "aliases": ["sex", "gender", "female", "male"],
+    "domain": {"type": "categorical", "values": ["1", "2", "9"], "ranges": [],
+               "note": "1=Male, 2=Female, 9=Not stated"}
+  },
+  "Agerecodewithsingleages_and_85": {
+    "sql_name": "Age_at_diagnosis",
+    "dtype": "numeric",
+    "unit": "years",
+    "aliases": ["age", "age at diagnosis"],
+    "domain": {"type": "numeric", "values": ["127"], "ranges": [[0, 85]],
+               "note": "000-084 = actual age; 85 = 85+; 127 = unknown"}
+  },
+  "Tumor_Size_Summary_2016": {
+    "sql_name": "Tumor_Size_Summary_2016",
+    "dtype": "numeric",
+    "unit": "mm",
+    "aliases": ["tumor size", "tumour size", "size", "primary tumor size"],
+    "domain": {"type": "mixed", "values": ["000", "989", "990", "998", "999", "1022"],
+               "ranges": [[2, 988]], "note": "2-988 mm exact; 000 none; 999 unknown"}
+  },
+  "RX_Summ_Surg_Prim_Site_1998": {
+    "sql_name": "RX_Summ_Surg_Prim_Site_1998",
+    "dtype": "categorical",
+    "aliases": ["surgery", "surgery of primary site", "breast-conserving surgery", "lumpectomy", "mastectomy"],
+    "domain": {"type": "mixed", "values": ["00", "90", "98", "99", "126"],
+               "ranges": [[10, 19], [20, 80]],
+               "note": "general coding structure; site-specific codes apply"}
+  },
+  "Monthsfromdiagnosisto_treatment": {
+    "sql_name": "Monthsfromdiagnosisto_treatment",
+    "dtype": "numeric",
+    "unit": "months",
+    "aliases": ["months from diagnosis to treatment", "treatment timing", "time to treatment"],
+    "domain": {"type": "numeric", "values": [], "ranges": [[0, 24]],
+               "note": "blank if any date component unknown or value > 24"}
+  },
+  "Behavior_code_ICD_O_3": {
+    "sql_name": "Behavior_code_ICD_O_3",
+    "dtype": "categorical",
+    "aliases": ["behavior", "behaviour", "malignant", "in situ", "malignancy"],
+    "domain": {"type": "categorical", "values": ["0", "1", "2", "3"], "ranges": [],
+               "note": "3 = malignant, primary site"}
+  },
+  "EOD_10_extent_1988_2003": {
+    "sql_name": "EOD_10_extent_1988_2003",
+    "dtype": "categorical",
+    "aliases": ["extent of disease", "eod", "metastatic extent"],
+    "domain": {"type": "numeric", "values": [], "ranges": [[0, 99]],
+               "note": "allowable values 00-99"}
+  }
+}

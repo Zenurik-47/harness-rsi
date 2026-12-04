@@ -1,0 +1,19 @@
+{
+  "question": "Among women aged 40 years or older diagnosed with breast cancer, does breast-conserving surgery compared with mastectomy improve overall survival?",
+  "enrollment_count": 12,
+  "treatments": [
+    {"group": "Breast-conserving surgery", "treatment": "Lumpectomy followed by radiation"},
+    {"group": "Mastectomy", "treatment": "Total mastectomy"}
+  ],
+  "eligibility": "* Inclusion Criteria:\n* Female patients (Sex = 2).\n* Age 40 years or older at diagnosis.\n* Tumor size between 10 and 50 mm.\n* Breast-conserving surgery of the primary site.\n* Treatment started within 6 months of diagnosis.\n* Exclusion Criteria:\n* Non-malignant behavior (Behavior code not 3).\n* Unknown extent of disease (EOD extent 99).",
+  "allocation": "Nonrandomized",
+  "intervention_model": "Parallel Assignment",
+  "masking": "None (Open Label)",
+  "primary_outcomes": [
+    {"measure": "Overall survival", "description": "Time from diagnosis to death from any cause", "timeFrame": "24 months"}
+  ],
+  "secondary_outcomes": [
+    {"measure": "Treatment timing", "description": "Months from diagnosis to first treatment", "timeFrame": "6 months"}
+  ],
+  "handling_interim_events": "No interim analysis planned."
+}

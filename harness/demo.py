@@ -1,0 +1,80 @@
+"""Three demo scenarios; each one is a scripted backend queue."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from .backends.scripted import ScriptedBackend
+from .dict.model import load_dictionary
+from .layers.controller import Controller
+from .layers.task_spec import TaskSpec
+from .memory import Memory
+from .tools import CodeMapper, CovariateExtractor, ProtocolGenerator, SqlGenerator, TrialSearch
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "fixtures"
+
+
+def _fixture(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def sequences_for(scenario: str) -> dict:
+    protocol_ok = json.loads(_fixture("t2_ok.json"))
+    protocol_bad = json.loads(_fixture("t2_bad.json"))
+    sql_ok = _fixture("t4_ok.sql")
+    sql_bad = _fixture("t4_bad0.sql")
+    sql_fixed = _fixture("t4_fixed1.sql")
+    covariates = ["age", "sex", "tumor_size", "surgery_type", "behavior_code"]
+    if scenario == "S1":
+        return {"T2": [{"output": protocol_ok}],
+                "T4": [{"output": {"sql": sql_ok}}],
+                "T5": [{"output": covariates}]}
+    if scenario == "S2":
+        return {"T2": [{"output": protocol_ok}],
+                "T4": [{"output": {"sql": sql_bad}, "variant": "defect-3"},
+                       {"output": {"sql": sql_fixed}, "variant": "fix-round-1"},
+                       {"output": {"sql": sql_ok}, "variant": "fix-round-2"}],
+                "T5": [{"output": covariates}]}
+    if scenario == "S3":
+        return {"T2": [{"output": protocol_bad, "variant": "missing-field"},
+                       {"output": protocol_ok, "variant": "repaired"}],
+                "T4": [{"output": {"sql": sql_ok}}],
+                "T5": [{"output": covariates}]}
+    raise ValueError(f"unknown scenario {scenario}")
+
+
+def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",
+                 backend_name: str = "scripted") -> object:
+    config = config or {}
+    dictionary_path = config.get("dict", {}).get("path", str(ROOT / "knowledge" / "seer_vars.json"))
+    dictionary = load_dictionary(dictionary_path)
+    data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
+    task = TaskSpec.from_dict(json.loads(_fixture("task_s1.json")))
+    memory = Memory()
+
+    if backend_name == "scripted":
+        backend = ScriptedBackend(sequences_for(scenario))
+    else:
+        from .backends.http import HttpBackend
+        http_cfg = config.get("http", {})
+        backend = HttpBackend(http_cfg.get("base_url", "http://127.0.0.1:8000/v1"),
+                              http_cfg.get("model", "local-model"),
+                              http_cfg.get("api_key_env", "HARNESS_API_KEY"),
+                              int(http_cfg.get("timeout_s", 120)))
+
+    vers = config.get("verifier", {})
+    tools = {
+        "T1": TrialSearch(str(ROOT / "knowledge" / "trials.json")),
+        "T2": ProtocolGenerator(backend),
+        "T3": CodeMapper(dictionary, budget_tokens=int(config.get("dict", {}).get("budget_tokens", 1500))),
+        "T4": SqlGenerator(backend),
+        "T5": CovariateExtractor(backend),
+    }
+    controller = Controller(
+        tools, dictionary, data_dict, memory=memory, out_dir=out_dir,
+        max_rounds=int(vers.get("max_l1_rounds", 3)),
+        max_patches=int(vers.get("max_patches", 3)),
+        backend_name=backend_name,
+    )
+    return controller.run(task, scenario)

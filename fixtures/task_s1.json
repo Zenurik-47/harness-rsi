@@ -1,0 +1,14 @@
+{
+  "scenario": "S1",
+  "disease": "breast cancer",
+  "treatments": ["breast-conserving surgery", "mastectomy"],
+  "criteria": [
+    {"id": "INC-1", "type": "inclusion", "text": "Female patients (Sex = 2)."},
+    {"id": "INC-2", "type": "inclusion", "text": "Age 40 years or older at diagnosis."},
+    {"id": "INC-3", "type": "inclusion", "text": "Tumor size between 10 and 50 mm."},
+    {"id": "INC-4", "type": "inclusion", "text": "Breast-conserving surgery of the primary site."},
+    {"id": "INC-5", "type": "inclusion", "text": "Treatment started within 6 months of diagnosis."},
+    {"id": "EXC-1", "type": "exclusion", "text": "Non-malignant behavior (Behavior code not 3)."},
+    {"id": "EXC-2", "type": "exclusion", "text": "Unknown extent of disease (EOD extent 99)."}
+  ]
+}

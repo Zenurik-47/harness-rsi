@@ -1,0 +1,20 @@
+{
+  "_comment": "Synthetic trial records used only to exercise the T1 search interface; ids are demo ids, not real NCT numbers.",
+  "trials": [
+    {"nct_id": "DEMO-NCT-001", "title": "Breast-conserving surgery versus mastectomy in older women",
+     "conditions": ["breast cancer"], "interventions": ["lumpectomy", "mastectomy", "radiation"],
+     "summary": "Nonrandomized comparison of survival after breast-conserving surgery plus radiation versus total mastectomy in women aged 40 and older."},
+    {"nct_id": "DEMO-NCT-002", "title": "Adjuvant endocrine therapy after breast-conserving surgery",
+     "conditions": ["breast cancer"], "interventions": ["tamoxifen", "radiation"],
+     "summary": "Endocrine therapy duration after lumpectomy in hormone-receptor positive breast cancer."},
+    {"nct_id": "DEMO-NCT-003", "title": "Sentinel node biopsy in early breast cancer",
+     "conditions": ["breast cancer"], "interventions": ["sentinel node biopsy", "axillary dissection"],
+     "summary": "Axillary staging strategies and lymphedema outcomes in early-stage breast cancer."},
+    {"nct_id": "DEMO-NCT-004", "title": "Mastectomy with immediate reconstruction",
+     "conditions": ["breast cancer"], "interventions": ["mastectomy", "reconstruction"],
+     "summary": "Reconstruction timing and surgical complications after mastectomy."},
+    {"nct_id": "DEMO-NCT-005", "title": "SEER-Medicare observational cohort of breast cancer treatment",
+     "conditions": ["breast cancer"], "interventions": ["surgery", "chemotherapy", "radiation"],
+     "summary": "Observational cohort using SEER-Medicare claims to compare treatment patterns and survival."}
+  ]
+}

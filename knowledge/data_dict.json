@@ -1,0 +1,9 @@
+{
+  "dataset": "seer_medicare_breast_demo",
+  "table": "seer_base",
+  "anchor": "Year_of_diagnosis",
+  "followup_months": 24,
+  "row_count": 200,
+  "expected_eligible": 12,
+  "note": "Synthetic cohort assembled for the demo; column semantics come from SEER.pdf. Not patient data."
+}

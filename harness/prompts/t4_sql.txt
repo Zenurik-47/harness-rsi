@@ -1,0 +1,18 @@
+You write one SQLite SELECT statement that turns a cohort definition into a query
+over the table seer_base. You may use only the columns listed in the variable package.
+
+Variable package (from the data dictionary):
+{{BUNDLE}}
+
+Criteria that must each appear as a CTE:
+{{CRITERIA}}
+
+Hard constraints:
+1. exactly one statement, ending with ';'
+2. the first CTE reads FROM seer_base; later CTEs read from the previous CTE
+3. every CTE is preceded by a comment line: -- @criterion: <ID>
+4. no ellipsis; list every value, or use BETWEEN lo AND hi
+5. code values are quoted strings and keep leading zeros, e.g. '020'
+6. at most 12 CTEs; the final query is SELECT * FROM <last_cte>;
+
+Output SQL only, no explanation.

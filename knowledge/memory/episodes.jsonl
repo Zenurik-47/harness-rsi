@@ -1,0 +1,3 @@
+{"id": "ep_seed_001", "scenario": "prior-run", "failure_codes": ["SCHEMA.PROTOCOL"], "fields": ["handling_interim_events"], "patch": "补齐 handling_interim_events 字段：写明是否计划期中分析", "outcome": "fixed", "note": "med42 在同一协议上漏掉了 handling_interim_events"}
+{"id": "ep_seed_002", "scenario": "prior-run", "failure_codes": ["PARSE.ELLIPSIS"], "fields": [], "patch": "把 IN (...) 的省略号展开为完整码值列表", "outcome": "fixed", "note": "过程式伪代码里的 10, 20, ..., 80 不能直接搬进 SQL"}
+{"id": "ep_seed_003", "scenario": "prior-run", "failure_codes": ["CODE.DOMAIN"], "fields": ["Sex"], "patch": "Sex 只允许 1/2/9；用字典域内的码值", "outcome": "fixed", "note": "模型常用 3 表示女性，SEER 不是"}

@@ -1,0 +1,8 @@
+Extract the covariates needed for the statistical analysis plan.
+
+Disease: {{DISEASE}}
+Treatments: {{TREATMENTS}}
+Protocol JSON:
+{{PROTOCOL}}
+
+Return a Python-style list of covariate names, e.g. ["age", "sex", "stage"], with no explanation.
