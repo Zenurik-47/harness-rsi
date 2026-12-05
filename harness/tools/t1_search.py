@@ -49,18 +49,23 @@ def _modality(name: str) -> str:
 
 
 def _arms_from_treatments(raw: dict, index: int) -> list:
-    names = []
+    entries = []
     for item in raw.get("treatments") or raw.get("interventions") or []:
         if isinstance(item, dict):
-            names.append(_clean_name(item.get("name") or item.get("treatment")))
+            name = _clean_name(
+                item.get("group") or item.get("name") or item.get("treatment"))
+            detail = _clean_name(item.get("treatment") or item.get("description"))
         else:
-            names.append(_clean_name(item))
-    names = [name for name in names if name]
+            name = _clean_name(item)
+            detail = ""
+        if name:
+            entries.append((name, detail))
     arms = []
-    for offset, name in enumerate(names):
+    for offset, (name, detail) in enumerate(entries):
         arms.append({
             "id": f"{index}{chr(97 + offset)}",
             "name": name,
+            "description": detail,
             "modality": _modality(name),
             "age_floor": 40,
         })

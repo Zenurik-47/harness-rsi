@@ -240,10 +240,12 @@ def synthesize_with_model(backend, disease: str, arms: list) -> dict:
     names = [str(arm.get("name", "")) for arm in arms]
     arm_lines = []
     for arm in arms:
+        detail = str(arm.get("description") or "").strip()
+        suffix = f" | detail: {detail[:400]}" if detail and detail != arm.get("name") else ""
         arm_lines.append(
             f"- {arm.get('id', '')} | {arm.get('name', '')} | "
             f"modality {arm.get('modality', 'other')} | "
-            f"{arm.get('nct_id', '')}: {arm.get('trial_title', '')}")
+            f"{arm.get('nct_id', '')}: {arm.get('trial_title', '')}{suffix}")
     prompt = render(
         load_prompt("synthesis.txt"),
         DISEASE=disease,

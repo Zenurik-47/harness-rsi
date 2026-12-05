@@ -116,3 +116,9 @@ def synthesis_drops_placeholder_arms():
     trial = _normalise_trial(
         {"nct_id": "NCT-2", "treatments": ["N/A", "Tamoxifen", "unknown"]}, 2)
     assert [arm["name"] for arm in trial["arms"]] == ["Tamoxifen"]
+    grouped = _normalise_trial({"nct_id": "NCT-3", "treatments": [{
+        "group": "AI screening",
+        "treatment": "Participants aged 35-70 years will be screened.",
+    }]}, 3)
+    assert grouped["arms"][0]["name"] == "AI screening"
+    assert "Participants" in grouped["arms"][0]["description"]
