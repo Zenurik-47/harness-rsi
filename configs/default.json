@@ -14,7 +14,8 @@
     "api_key_env": "TTE_API_KEY"
   },
   "tte": {
-    "base_url": "https://tteagent.com/api",
+    "base_url": "https://tteagent.com",
+    "timeout_s": 120,
     "api_key_env": "TTE_API_KEY"
   },
   "dict": {

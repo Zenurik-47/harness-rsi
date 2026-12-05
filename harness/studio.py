@@ -154,9 +154,16 @@ class Studio:
         self.ask = ask or input
         self.config_dir = Path(config.get("_path", ".")).resolve().parent
         search = config.get("search", {})
+        endpoint = search.get("endpoint", "")
+        timeout_s = int(search.get("timeout_s", 30))
+        if backend_name == "tte" and not endpoint:
+            tte_cfg = config.get("tte", {})
+            base = str(tte_cfg.get("base_url", "https://tteagent.com")).rstrip("/")
+            endpoint = base + "/search"
+            timeout_s = int(tte_cfg.get("timeout_s", timeout_s))
         self.search = TrialSearch(
-            endpoint=search.get("endpoint", ""),
-            timeout_s=int(search.get("timeout_s", 30)),
+            endpoint=endpoint,
+            timeout_s=timeout_s,
             api_key_env=search.get("api_key_env", "TTE_API_KEY"),
         )
         self.task = None
@@ -203,6 +210,10 @@ class Studio:
         print("  the pipeline drafts the protocol, cohort SQL and analysis plan.")
         if self.backend_name == "http":
             print("  Backend: live HTTP model calls. Timings include network and generation.")
+        elif self.backend_name == "tte":
+            base = str(self.config.get("tte", {}).get("base_url", "https://tteagent.com")).rstrip("/")
+            print(f"  Backend: TTE native endpoints ({base}). Retrieval and generation")
+            print("           are live calls; timings include network and generation.")
         else:
             print("  Backend: scripted demo fixtures. Answers are pre-computed; timings")
             print("           are real local time, not model latency.")
@@ -324,7 +335,7 @@ class Studio:
             raise StudioExit(
                 "the bundled scripted fixture writes one cohort SQL for a bcs versus "
                 "mastectomy comparison; this selection needs a live model. "
-                "Re-run with --backend http"
+                "Re-run with --backend http or --backend tte"
             )
 
     def _print_synthesis(self) -> None:
@@ -364,7 +375,13 @@ class Studio:
         self._paragraph("Cohort", f"women aged {self.design['age_floor']}+; expected eligible = {self.design['expected']}")
         self._paragraph("Dictionary", self.dictionary_label)
         self._paragraph("Extract", "synthetic seer_base (200 rows; demo schema)")
-        self._paragraph("Backend", "live HTTP model calls" if self.backend_name == "http" else "scripted demo fixtures")
+        if self.backend_name == "http":
+            backend_label = "live HTTP model calls"
+        elif self.backend_name == "tte":
+            backend_label = "TTE native endpoints"
+        else:
+            backend_label = "scripted demo fixtures"
+        self._paragraph("Backend", backend_label)
 
     def _ask_confirm(self):
         raw = self.ask("\nProceed with this design? [Enter=yes, q=cancel]: ").strip().lower()

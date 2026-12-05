@@ -12,6 +12,7 @@ class ProtocolGenerator(Tool):
 
     def run(self, payload: dict, ctx) -> ToolResult:
         task = payload.get("task") or {}
+        ctx.extra["t2_task"] = task
         criteria = payload.get("criteria") or task.get("criteria") or []
         criteria_text = "\n".join(f"* {c.get('text', '')}" for c in criteria) or "(none provided)"
         references = task.get("references") or []

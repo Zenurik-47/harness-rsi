@@ -11,6 +11,8 @@ class SqlGenerator(Tool):
     def run(self, payload: dict, ctx) -> ToolResult:
         bundle = ctx.bundle or payload.get("bundle") or {}
         criteria = ctx.criteria or payload.get("criteria") or []
+        ctx.extra["t4_bundle"] = bundle
+        ctx.extra["t4_criteria"] = criteria
         bundle_text = bundle.get("text") or payload.get("bundle_text", "")
         criteria_text = "\n".join(f"{c['id']}: {c['text']}" for c in criteria) or "(none)"
         prompt = render(

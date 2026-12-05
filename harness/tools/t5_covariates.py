@@ -32,6 +32,7 @@ class CovariateExtractor(Tool):
 
     def run(self, payload: dict, ctx) -> ToolResult:
         protocol = payload.get("protocol") or {}
+        ctx.extra["t5_protocol"] = protocol
         prompt = render(
             load_prompt("t5_covariates.txt"),
             DISEASE=protocol.get("question", "")[:160],

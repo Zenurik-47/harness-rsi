@@ -104,6 +104,7 @@ class Controller:
                 "patches": [p["rule"] for p in protocol_patches],
             }
         self._emit("gate", episode, ctx, verdict=v0_protocol)
+        ctx.extra["protocol"] = protocol
 
         # T3
         result = self.tools["T3"].run({"protocol": protocol}, ctx)

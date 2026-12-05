@@ -66,6 +66,11 @@ def cmd_run(args) -> int:
         http_cfg["timeout_s"] = args.timeout
     if args.search_endpoint:
         config.setdefault("search", {})["endpoint"] = args.search_endpoint
+    tte_cfg = config.setdefault("tte", {})
+    if args.tte_base_url:
+        tte_cfg["base_url"] = args.tte_base_url
+    if args.tte_timeout:
+        tte_cfg["timeout_s"] = args.tte_timeout
     out_dir = args.out or str(ROOT / ".tmp" / "out")
     delivery_root = args.deliveries or str(ROOT / ".tmp" / "deliveries")
     return run(config, out_dir, delivery_root, args.backend, verbose=args.verbose)
@@ -111,6 +116,14 @@ def cmd_probe(args) -> int:
         report["api_key_env"] = key_env
         report["api_key_present"] = bool(os.environ.get(key_env))
         report["note"] = "set the key and run a demo with --backend http to hit the endpoint"
+    if backend == "tte":
+        tte_cfg = config.get("tte", {})
+        base = str(tte_cfg.get("base_url", "https://tteagent.com")).rstrip("/")
+        report["tte_base_url"] = base
+        report["search_endpoint"] = base + "/search"
+        report["generate_endpoint"] = base + "/generate"
+        report["timeout_s"] = tte_cfg.get("timeout_s", 120)
+        report["note"] = "native TTE endpoints: /search, /generate, /analyze/pseudocode, /analyze/covariates"
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0
 
@@ -133,7 +146,7 @@ def main(argv=None) -> int:
     p_demo.add_argument("--scenario", choices=["S1", "S2", "S3", "all"], default="all")
     p_demo.add_argument("--out", default=None)
     p_demo.add_argument("--config", default=None)
-    p_demo.add_argument("--backend", choices=["scripted", "http"], default="scripted")
+    p_demo.add_argument("--backend", choices=["scripted", "http", "tte"], default="scripted")
     p_demo.set_defaults(func=cmd_demo)
 
     p_verify = sub.add_parser("verify", help="re-render a recorded episode")
@@ -151,7 +164,7 @@ def main(argv=None) -> int:
     p_run.add_argument("--out", default=None)
     p_run.add_argument("--deliveries", default=None)
     p_run.add_argument("--config", default=None)
-    p_run.add_argument("--backend", choices=["scripted", "http"], default="scripted")
+    p_run.add_argument("--backend", choices=["scripted", "http", "tte"], default="scripted")
     p_run.add_argument("--base-url", default=None, help="OpenAI-compatible base URL for T2/T5")
     p_run.add_argument("--model", default=None, help="model id for T2/T5")
     p_run.add_argument("--t4-base-url", default=None, help="separate base URL for the code model")
@@ -159,6 +172,8 @@ def main(argv=None) -> int:
     p_run.add_argument("--api-key-env", default=None, help="environment variable holding the API key")
     p_run.add_argument("--timeout", type=int, default=None, help="per-call timeout in seconds")
     p_run.add_argument("--search-endpoint", default=None, help="POST endpoint for T1 retrieval")
+    p_run.add_argument("--tte-base-url", default=None, help="native TTE service base URL (default https://tteagent.com)")
+    p_run.add_argument("--tte-timeout", type=int, default=None, help="per-call timeout for native TTE endpoints")
     p_run.add_argument("--verbose", action="store_true", help="show verification findings and repair rules")
     p_run.set_defaults(func=cmd_run)
 

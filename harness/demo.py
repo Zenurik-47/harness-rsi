@@ -60,7 +60,7 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
 
     if backend_name == "scripted":
         backend = ScriptedBackend(sequences)
-    else:
+    elif backend_name == "http":
         from .backends.http import HttpBackend
         http_cfg = config.get("http", {})
         backend = HttpBackend(http_cfg.get("base_url", "http://127.0.0.1:8000/v1"),
@@ -69,12 +69,23 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
                               int(http_cfg.get("timeout_s", 120)),
                               models=http_cfg.get("models") or {},
                               base_urls=http_cfg.get("base_urls") or {})
+    elif backend_name == "tte":
+        from .backends.tte import TTEBackend
+        tte_cfg = config.get("tte", {})
+        backend = TTEBackend(tte_cfg.get("base_url", "https://tteagent.com"),
+                             int(tte_cfg.get("timeout_s", 120)),
+                             tte_cfg.get("api_key_env", "TTE_API_KEY"))
+    else:
+        raise ValueError(f"unknown backend {backend_name}")
 
     vers = config.get("verifier", {})
     search_cfg = config.get("search", {})
+    search_endpoint = search_cfg.get("endpoint", "")
+    if backend_name == "tte" and not search_endpoint:
+        search_endpoint = backend.search_endpoint
     tools = {
         "T1": TrialSearch(str(ROOT / "knowledge" / "trials.json"),
-                          endpoint=search_cfg.get("endpoint", ""),
+                          endpoint=search_endpoint,
                           timeout_s=int(search_cfg.get("timeout_s", 30)),
                           api_key_env=search_cfg.get("api_key_env", "TTE_API_KEY")),
         "T2": ProtocolGenerator(backend),
