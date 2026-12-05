@@ -52,12 +52,17 @@ def _counts_text(counts: dict) -> str:
             f" | {counts.get('skip', 0)} skip")
 
 
-def _criteria(age_floor: int) -> list:
+def _criteria(age_floor: int, design: dict = None) -> list:
+    modalities = set((design or {}).get("modalities") or [])
+    surgery_only = bool(modalities) and modalities <= {"bcs", "mastectomy"}
+    treatment = ("Breast-conserving surgery or mastectomy of the primary site."
+                 if surgery_only else
+                 "Receipt of one of the treatment strategies under study.")
     return [
         {"id": "INC-1", "text": "Female patients (Sex = 2)."},
         {"id": "INC-2", "text": f"Age {age_floor} years or older at diagnosis."},
         {"id": "INC-3", "text": "Tumor size between 10 and 50 mm."},
-        {"id": "INC-4", "text": "Breast-conserving surgery or mastectomy of the primary site."},
+        {"id": "INC-4", "text": treatment},
         {"id": "INC-5", "text": "Treatment started within 6 months of diagnosis."},
         {"id": "EXC-1", "text": "Non-malignant behavior (Behavior code not 3)."},
         {"id": "EXC-2", "text": "Unknown extent of disease (EOD extent 99)."},
@@ -77,7 +82,7 @@ def build_task(disease: str, design: dict) -> TaskSpec:
         scenario="STUDIO_MULTI",
         disease=disease,
         treatments=list(design["treatments"]),
-        criteria=_criteria(design["age_floor"]),
+        criteria=_criteria(design["age_floor"], design),
         question=design["question"],
         references=list(design["references"]),
     )
@@ -235,6 +240,7 @@ class Studio:
         self._stage("Synthesizing a new target trial",
                     f"{len(self.selected)} arms from {len(self.design['references'])} trial(s)")
         self._print_synthesis()
+        self._check_scripted_capability()
         self.dictionary = self._load_dictionary()
         self.task = build_task(disease, self.design)
         self._print_lock()
@@ -308,14 +314,18 @@ class Studio:
             if len(selected) > 6:
                 print("  Select at most six arms.")
                 continue
-            modalities = {arm.get("modality", "other") for arm in selected}
-            if "other" in modalities:
-                print("  This extract can only operationalize bcs and mastectomy arms.")
-                continue
-            if not {"bcs", "mastectomy"} <= modalities:
-                print("  The comparison needs at least one bcs arm and one mastectomy arm.")
-                continue
             return selected
+
+    def _check_scripted_capability(self) -> None:
+        if self.backend_name != "scripted":
+            return
+        modalities = {arm.get("modality", "other") for arm in self.selected}
+        if not {"bcs", "mastectomy"} <= modalities:
+            raise StudioExit(
+                "the bundled scripted fixture writes one cohort SQL for a bcs versus "
+                "mastectomy comparison; this selection needs a live model. "
+                "Re-run with --backend http"
+            )
 
     def _print_synthesis(self) -> None:
         design = self.design
@@ -324,6 +334,7 @@ class Studio:
         print("  NEW TARGET TRIAL")
         print(THIN)
         self._paragraph("Question", design["question"])
+        self._paragraph("Arms", "; ".join(arm["name"] for arm in self.selected))
         self._paragraph("Design", design["design"])
         self._paragraph("Outcomes", ", ".join(design["outcomes"]))
         self._paragraph("Evidence", f"{len(design['references'])} registered trial(s), no single one tests this comparison")
@@ -352,6 +363,7 @@ class Studio:
         self._paragraph("Comparison", " vs ".join(self.design["treatments"]))
         self._paragraph("Cohort", f"women aged {self.design['age_floor']}+; expected eligible = {self.design['expected']}")
         self._paragraph("Dictionary", self.dictionary_label)
+        self._paragraph("Extract", "synthetic seer_base (200 rows; demo schema)")
         self._paragraph("Backend", "live HTTP model calls" if self.backend_name == "http" else "scripted demo fixtures")
 
     def _ask_confirm(self):

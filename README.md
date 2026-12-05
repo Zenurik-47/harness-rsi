@@ -20,7 +20,7 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 cd E:/Documents/RSI/codes/harness-rsi
 python -m harness run                     # 交互式工作台：检索试验 -> 选臂 -> 合成新试验 -> 交付
 python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
-python -m tests.run_tests                 # 35 项单元/集成测试
+python -m tests.run_tests                 # 36 项单元/集成测试
 ~~~
 
 现场讲解用 `python -m harness run`。它不是“从三个预置方案里挑一个”，而是：
@@ -40,7 +40,7 @@ python -m tests.run_tests                 # 35 项单元/集成测试
 
 1. 输入疾病；字典可回车用内置 `knowledge/seer_vars.json`，也可给 JSON/CSV/TSV/PDF 路径。
 2. 工作台先做 T1 检索，打印 5 条注册试验、10 个治疗臂；每个臂带 `1a` 这样的编号、治疗名、模态和年龄下限。
-3. 选臂：至少 2 个、至多 6 个，可跨试验混选；必须同时有保乳（bcs）与全切（mastectomy）臂，否则会提示重选。示例 `1a,1b,4a`。
+3. 选臂：至少 2 个、至多 6 个，可跨试验混选，不限制治疗类别。示例 `1a,1b,4a`。`--backend scripted` 的内置 SQL 只覆盖 bcs/mastectomy 对比；选其他类别时用 `--backend http`。
 4. 系统综合出新目标试验：问题、设计、终点、证据试验与“为什么不是复制某一条记录”的理由。
 5. 锁定任务后回车执行；`q` 取消且不写交付。
 6. 执行阶段逐步打印真实耗时：检索、综合、协议、条件映射、建队列、写 SQL、验证修复、分析计划、终验、落盘；默认不打印 V0/V1/V2 明细，`--verbose` 才展开。
@@ -145,7 +145,7 @@ python -m harness dict review
 
 `python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台多试验三臂设计/65+ 子组/取消/外部字典、episode 落盘回读。
 
-当前实测：35/35 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
+当前实测：36/36 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
 
 ## 已知限制
 

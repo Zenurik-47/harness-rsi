@@ -117,3 +117,17 @@ def studio_accepts_an_external_dictionary_path():
     out = _delivery(work)
     assert (out / "cohort.sql").exists()
     assert studio.episode.report["assertion_counts"]["pass"] == 16
+
+
+@test
+def studio_accepts_any_arm_modality_at_selection():
+    from harness.studio import _criteria, flatten_arms
+
+    trials = json.loads((ROOT / "knowledge" / "trials.json").read_text(encoding="utf-8"))["trials"]
+    studio = Studio(_config(), ".tmp/out", ".tmp/deliveries", "http", False,
+                    ask=lambda prompt: "2a,2b")
+    studio.arms = flatten_arms(trials)
+    selected = studio._choose_arms()
+    assert [arm["id"] for arm in selected] == ["2a", "2b"]
+    criteria = _criteria(40, {"modalities": ["bcs", "endocrine"]})
+    assert "Receipt of one of the treatment strategies" in criteria[3]["text"]
