@@ -1,0 +1,18 @@
+You are a clinical trial methodologist. A researcher selected treatment arms from one or more registered trials. Define ONE new target trial comparison from those arms; do not copy any single registered trial.
+
+Disease: {{DISEASE}}
+
+Selected arms (every arm must be represented in the comparison):
+{{ARMS}}
+
+Rules:
+- The comparison must include all selected arms and no additional treatment arm.
+- The question must name the population, the disease, and the comparison.
+- The design must be a retrospective cohort using the synthetic SEER-like extract, with a 24-month follow-up.
+- Use overall survival as the primary outcome and treatment timing as a secondary outcome.
+- The rationale must explain why combining these arms creates a comparison that no single source record tests.
+- If the selected arms come from different trials, say so explicitly.
+- Return exactly one JSON object with these fields:
+  question, design, outcomes, rationale, age_floor
+- outcomes is a JSON array of strings; age_floor is an integer.
+- Output JSON only, no markdown fence, no explanation.

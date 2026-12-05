@@ -11,7 +11,7 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 范围声明：
 
 - 本轮只做 V0–V2，不做 V3，不做 L2/L3 的候选演化（设计文档 §5 只是规则备忘）。
-- 默认 `scripted` 后端用 fixture 序列模拟模型输出；`http` 走 OpenAI 兼容服务，`tte` 走 TTE 的原生任务端点。
+- 默认 `scripted` 后端用 fixture 序列模拟模型输出，合成试验阶段是本地模板并在界面标注 `local template (no model call)`；`http` 走 OpenAI 兼容服务，`tte` 走 TTE 的原生任务端点。
 - 队列数据是 200 行合成数据，不是病人数据；trial 语料是 5 条 `DEMO-NCT-*` 合成记录。
 
 ## 快速开始
@@ -20,13 +20,13 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 cd E:/Documents/RSI/codes/harness-rsi
 python -m harness run                     # 交互式工作台：检索试验 -> 选臂 -> 合成新试验 -> 交付
 python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
-python -m tests.run_tests                 # 43 项单元/集成测试
+python -m tests.run_tests                 # 47 项单元/集成测试
 ~~~
 
 现场讲解用 `python -m harness run`。它不是“从三个预置方案里挑一个”，而是：
 
 1. 输入疾病（如 breast cancer），从 5 条注册试验里检索出 10 个治疗臂；
-2. 由研究者跨试验选 2–6 个臂（如 `1a,1b,4a`），系统把这些臂综合成一个**新的目标试验**，并打印问题、设计、终点、证据与理由；
+2. 由研究者跨试验选 2–6 个臂（如 `1a,1b,4a`），系统把这些臂综合成一个**新的目标试验**，并打印问题、设计、终点、证据与理由；`scripted` 用本地模板，`http`/`tte` 调模型并在 Method 行显示 model 与真实延迟；
 3. 确认后依次执行协议、条件、变量包、合成队列、队列 SQL、三层验证、L1 修复、分析计划与终验；
 4. 最后把交付写到 `.tmp/deliveries/EPISODE_ID/`。
 
@@ -74,7 +74,7 @@ harness/
   sqlparse/{lexer,parser,nodes}.py                     T4 的 SQL 子集前端
   dict/{model,ingest,normalize,index}.py               字典摄取 + BM25
   backends/{base,scripted,http,tte,replay}.py
-  prompts/{t2_protocol,t4_sql,t5_covariates}.txt
+  prompts/{synthesis,t2_protocol,t4_sql,t5_covariates}.txt
 knowledge/{seer_vars.json,seer_overrides.json,data_dict.json,trials.json,memory/episodes.jsonl}
 fixtures/{task_s1.json,t2_ok.json,t2_bad.json,t4_ok.sql,t4_bad0.sql,t4_fixed1.sql}
 configs/default.json
@@ -85,7 +85,7 @@ tests/
 
 ## 五个工具
 
-- T1 试验检索：默认本地词项检索；每条记录返回 `{nct_id,title,question,arms[]}`。`--search-endpoint` 可改走远程 `POST /search`（需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`）。
+- T1 试验检索：默认本地词项检索；每条记录返回 `{nct_id,title,question,arms[]}`，空名/`N/A` 等占位臂会被过滤。`--search-endpoint` 可改走远程 `POST /search`（需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`）。
 - T2 协议生成：十字段 JSON（question / enrollment_count / treatments / eligibility / allocation / intervention_model / masking / primary_outcomes / secondary_outcomes / handling_interim_events）。工作台会把选中的参考试验与臂写进提示词，要求生成**一个新比较**而不是复制单条记录。
 - T3 条件与变量：把 `eligibility` 切成 `INC-n/EXC-n`，BM25 检索字典，按 1,500 token 预算生成变量包；**必须先于 T4**。
 - T4 队列 SQL：只允许变量包里的列；单条 `SELECT`、CTE ≤ 12、每个 CTE 带 `-- @criterion`、禁省略号。
@@ -109,7 +109,7 @@ V2（落地）5 条：`EXEC.SUCCESS`、`COHORT.NONEMPTY`（200 行合成数据�
 
 ## 接真实模型
 
-通用 OpenAI 兼容服务（T2/T4/T5）：
+通用 OpenAI 兼容服务（合成/T2/T4/T5）：
 
 ~~~bash
 export HARNESS_API_KEY=...
@@ -118,7 +118,8 @@ python -m harness run --backend http \
   --t4-base-url https://your-code-host/v1 --t4-model your-code-model
 ~~~
 
-- `--t4-base-url/--t4-model` 可把写 SQL 的 T4 路由到另一个模型；不填则与 T2/T5 共用。
+- 工作台的“合成新目标试验”也走同一后端（tool 名 `SYNTH`），`--model` 同时用于这一步；`--t4-base-url/--t4-model` 只把写 SQL 的 T4 路由到另一个模型。
+- Method 行显示 `http model call | model <name> | <latency> ms`；延迟是本次网络与生成的真实耗时。
 - `--timeout` 控制单次调用超时；`--api-key-env` 改读哪个环境变量（默认 `HARNESS_API_KEY`）。
 - `--search-endpoint` 可把 T1 换成远程检索；接口需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`。
 
@@ -130,7 +131,8 @@ python -m harness run --backend tte \
   --tte-base-url https://tteagent.com --tte-timeout 120
 ~~~
 
-- T1 自动指向 `{base}/search`；T2 走 `/generate`；T4 走 `/analyze/pseudocode`；T5 走 `/analyze/covariates`。
+- T1 自动指向 `{base}/search`；合成试验先调 `/generate` 取 protocol，T2 再调 `/generate`；T4 走 `/analyze/pseudocode`；T5 走 `/analyze/covariates`。
+- `/generate` 503 时会在合成阶段直接报 `TTE.HTTP` 并退出，**不会回退到本地模板**；此时改用 `--backend http` 或 `--backend scripted`。
 - TTE 没有 `repair` 字段：L1 补丁不会发给服务端，只在 `episode.meta.extra.repair_ignored` 留痕。
 - `/analyze/pseudocode` 返回的是论文方言的入排伪代码；适配器按 SQL 文本交给 V2，能否通过取决于返回内容。
 
@@ -155,9 +157,9 @@ python -m harness dict review
 
 ## 测试与验收
 
-`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、TTE 原生端点的请求/解析与全管线、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台多试验三臂设计/65+ 子组/取消/外部字典、episode 落盘回读。
+`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序与占位臂清洗、scripted 序列、HTTP 无 key 报错、TTE 原生端点的请求/解析与全管线、合成试验的本地模板/HTTP 模型/TTE `/generate` 三条路径、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台多试验三臂设计/65+ 子组/取消/外部字典、episode 落盘回读。
 
-当前实测：43/43 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
+当前实测：47/47 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
 
 ## 已知限制
 

@@ -25,6 +25,20 @@ def _tokens(text: str) -> list:
     return TOKEN.findall((text or "").lower())
 
 
+_PLACEHOLDER_NAMES = {
+    "", "n/a", "na", "none", "null", "unknown", "not applicable", "not available",
+    "unnamed arm", "-", "--",
+}
+
+
+def _clean_name(value) -> str:
+    """Return a usable treatment name, or an empty string for a placeholder."""
+    name = " ".join(str(value or "").split())
+    if name.lower().strip(" .:-") in _PLACEHOLDER_NAMES:
+        return ""
+    return name
+
+
 def _modality(name: str) -> str:
     low = (name or "").lower()
     if "mastectomy" in low:
@@ -38,9 +52,9 @@ def _arms_from_treatments(raw: dict, index: int) -> list:
     names = []
     for item in raw.get("treatments") or raw.get("interventions") or []:
         if isinstance(item, dict):
-            names.append(str(item.get("name") or item.get("treatment") or ""))
+            names.append(_clean_name(item.get("name") or item.get("treatment")))
         else:
-            names.append(str(item))
+            names.append(_clean_name(item))
     names = [name for name in names if name]
     arms = []
     for offset, name in enumerate(names):
@@ -55,12 +69,20 @@ def _arms_from_treatments(raw: dict, index: int) -> list:
 
 def _normalise_trial(raw: dict, index: int) -> dict:
     question = str(raw.get("question") or raw.get("summary") or raw.get("title") or "")
-    arms = [dict(arm) for arm in (raw.get("arms") or []) if isinstance(arm, dict)]
+    arms = []
+    for arm in raw.get("arms") or []:
+        if not isinstance(arm, dict):
+            continue
+        name = _clean_name(arm.get("name"))
+        if not name:
+            continue
+        item = dict(arm)
+        item["name"] = name
+        arms.append(item)
     if not arms:
         arms = _arms_from_treatments(raw, index)
     for offset, arm in enumerate(arms):
         arm.setdefault("id", f"{index}{chr(97 + offset)}")
-        arm.setdefault("name", "unnamed arm")
         arm.setdefault("modality", _modality(str(arm.get("name", ""))))
         arm.setdefault("age_floor", 65 if "65" in question else 40)
     return {

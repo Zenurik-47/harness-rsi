@@ -44,6 +44,32 @@ def sequences_for(scenario: str) -> dict:
     raise ValueError(f"unknown scenario {scenario}")
 
 
+def build_backend(config: dict = None, backend_name: str = "scripted",
+                  sequences: dict = None):
+    """Build the same backend for the studio and the controller."""
+    config = config or {}
+    if backend_name == "scripted":
+        if sequences is None:
+            raise ValueError("scripted backend needs a sequences queue")
+        return ScriptedBackend(sequences)
+    if backend_name == "http":
+        from .backends.http import HttpBackend
+        http_cfg = config.get("http", {})
+        return HttpBackend(http_cfg.get("base_url", "http://127.0.0.1:8000/v1"),
+                           http_cfg.get("model", "local-model"),
+                           http_cfg.get("api_key_env", "HARNESS_API_KEY"),
+                           int(http_cfg.get("timeout_s", 120)),
+                           models=http_cfg.get("models") or {},
+                           base_urls=http_cfg.get("base_urls") or {})
+    if backend_name == "tte":
+        from .backends.tte import TTEBackend
+        tte_cfg = config.get("tte", {})
+        return TTEBackend(tte_cfg.get("base_url", "https://tteagent.com"),
+                          int(tte_cfg.get("timeout_s", 120)),
+                          tte_cfg.get("api_key_env", "TTE_API_KEY"))
+    raise ValueError(f"unknown backend {backend_name}")
+
+
 def run_task(task: TaskSpec, sequences: dict, config: dict = None,
              out_dir: str = ".tmp/out", backend_name: str = "scripted",
              on_step=None, dictionary=None, data_dict: dict = None,
@@ -58,25 +84,7 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
         data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
     memory = Memory()
 
-    if backend_name == "scripted":
-        backend = ScriptedBackend(sequences)
-    elif backend_name == "http":
-        from .backends.http import HttpBackend
-        http_cfg = config.get("http", {})
-        backend = HttpBackend(http_cfg.get("base_url", "http://127.0.0.1:8000/v1"),
-                              http_cfg.get("model", "local-model"),
-                              http_cfg.get("api_key_env", "HARNESS_API_KEY"),
-                              int(http_cfg.get("timeout_s", 120)),
-                              models=http_cfg.get("models") or {},
-                              base_urls=http_cfg.get("base_urls") or {})
-    elif backend_name == "tte":
-        from .backends.tte import TTEBackend
-        tte_cfg = config.get("tte", {})
-        backend = TTEBackend(tte_cfg.get("base_url", "https://tteagent.com"),
-                             int(tte_cfg.get("timeout_s", 120)),
-                             tte_cfg.get("api_key_env", "TTE_API_KEY"))
-    else:
-        raise ValueError(f"unknown backend {backend_name}")
+    backend = build_backend(config, backend_name, sequences)
 
     vers = config.get("verifier", {})
     search_cfg = config.get("search", {})

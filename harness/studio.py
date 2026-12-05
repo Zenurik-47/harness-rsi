@@ -17,9 +17,10 @@ from pathlib import Path
 
 from .backends.base import BackendError
 from .contracts import TaskContext, ToolError
-from .demo import run_task
+from .demo import build_backend, run_task
 from .layers.task_spec import TaskSpec
-from .synthesis import flatten_arms, parse_selection, synthesize
+from .synthesis import (flatten_arms, parse_selection, synthesize,
+                        synthesize_with_model)
 from .tools.t1_search import TrialSearch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -166,6 +167,8 @@ class Studio:
             timeout_s=timeout_s,
             api_key_env=search.get("api_key_env", "TTE_API_KEY"),
         )
+        self.backend = (build_backend(config, backend_name)
+                        if backend_name != "scripted" else None)
         self.task = None
         self.trials = []
         self.arms = []
@@ -229,7 +232,10 @@ class Studio:
             print(f"\n  Run stopped: {exc}. No delivery was written.")
             return 130 if "cancel" in str(exc).lower() else 2
         except (ToolError, BackendError) as exc:
-            print(f"\n  Run failed: {exc}. No delivery was written.")
+            hint = (" TTE generation may be unavailable; "
+                    "use --backend http or --backend scripted."
+                    if self.backend_name == "tte" else "")
+            print(f"\n  Run failed: {exc}.{hint} No delivery was written.")
             return 2
         return 0
 
@@ -247,9 +253,10 @@ class Studio:
         self._print_trials()
         self.selected = self._choose_arms()
         self._mark()
-        self.design = synthesize(disease, self.selected)
+        self.design = self._synthesize(disease)
         self._stage("Synthesizing a new target trial",
-                    f"{len(self.selected)} arms from {len(self.design['references'])} trial(s)")
+                    f"{len(self.selected)} arms from {len(self.design['references'])} trial(s)"
+                    f" | {self.design.get('method', self.design.get('source', ''))}")
         self._print_synthesis()
         self._check_scripted_capability()
         self.dictionary = self._load_dictionary()
@@ -327,6 +334,11 @@ class Studio:
                 continue
             return selected
 
+    def _synthesize(self, disease: str) -> dict:
+        if self.backend_name == "scripted":
+            return synthesize(disease, self.selected)
+        return synthesize_with_model(self.backend, disease, self.selected)
+
     def _check_scripted_capability(self) -> None:
         if self.backend_name != "scripted":
             return
@@ -351,6 +363,10 @@ class Studio:
         self._paragraph("Evidence", f"{len(design['references'])} registered trial(s), no single one tests this comparison")
         for reference in design["references"]:
             print(f"      {reference['nct_id']}  arms {', '.join(reference['arm_ids'])}")
+        method = design.get("method") or design.get("source") or "unknown"
+        model = design.get("model") or "n/a"
+        latency = int(design.get("latency_ms") or 0)
+        self._paragraph("Method", f"{method} | model {model} | {latency} ms")
         self._paragraph("Rationale", design["rationale"])
 
     def _load_dictionary(self):
