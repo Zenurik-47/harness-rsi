@@ -1,6 +1,6 @@
 # Harness（演示版 v0.5）
 
-TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确定性断言、L1 修复闭环、四层记忆、三幕可复现 demo，以及一个交互式研究工作台。
+TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确定性断言、L1 修复闭环、四层记忆、三幕可复现 demo，以及一个从试验检索到研究交付的交互式工作台。
 
 - 仓库：https://github.com/Zenurik-47/harness-rsi
 - 设计文档（仓库外）：`E:/Documents/RSI/方案文档/Harness落地实施方案_V0-V2.md`
@@ -11,35 +11,47 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 范围声明：
 
 - 本轮只做 V0–V2，不做 V3，不做 L2/L3 的候选演化（设计文档 §5 只是规则备忘）。
-- 默认 `scripted` 后端用 fixture 序列模拟模型输出；HTTP 适配层已接好但未联调。演示结果不代表基座模型能力。
+- 默认 `scripted` 后端用 fixture 序列模拟模型输出；HTTP 适配层已接好，但需要自备 OpenAI 兼容服务与 key。
 - 队列数据是 200 行合成数据，不是病人数据；trial 语料是 5 条 `DEMO-NCT-*` 合成记录。
 
 ## 快速开始
 
-```bash
+~~~bash
 cd E:/Documents/RSI/codes/harness-rsi
-python -m harness run                     # 交互式工作台：疾病 -> 字典 -> 3 个研究选项 -> 验证后的交付
+python -m harness run                     # 交互式工作台：检索试验 -> 选臂 -> 合成新试验 -> 交付
 python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
 python -m tests.run_tests                 # 35 项单元/集成测试
-```
+~~~
 
-现场讲解用 `python -m harness run`：先输入疾病（如 breast cancer），字典直接回车用内置 SEER-Medicare，再从 3 个研究选项中选一个；工作台会打印每一步工具调用、验证结果和修复轮次，最后把交付写到 `.tmp/deliveries/EPISODE_ID/`。
+现场讲解用 `python -m harness run`。它不是“从三个预置方案里挑一个”，而是：
 
-单幕：`python -m harness demo --scenario S2`。每次运行把 episode 写到 `.tmp/out/ep_<场景>_<时间>.json`，可用
-`python -m harness verify --episode .tmp/out/ep_S2_xxx.json` 重新渲染，或用
-`python -m harness trace --episode .tmp/out/ep_S2_xxx.json --step t4` 按环节追踪。
+1. 输入疾病（如 breast cancer），从 5 条注册试验里检索出 10 个治疗臂；
+2. 由研究者跨试验选 2–6 个臂（如 `1a,1b,4a`），系统把这些臂综合成一个**新的目标试验**，并打印问题、设计、终点、证据与理由；
+3. 确认后依次执行协议、条件、变量包、合成队列、队列 SQL、三层验证、L1 修复、分析计划与终验；
+4. 最后把交付写到 `.tmp/deliveries/EPISODE_ID/`。
+
+单幕：`python -m harness demo --scenario S2`。每次运行把 episode 写到 `.tmp/out/ep_S2_TIMESTAMP_SUFFIX.json`，可用
+`python -m harness verify --episode .tmp/out/ep_S2_TIMESTAMP_SUFFIX.json` 重新渲染，或用
+`python -m harness trace --episode .tmp/out/ep_S2_TIMESTAMP_SUFFIX.json --step t4` 按环节追踪。
 
 ## 交互式工作台
 
 `python -m harness run` 是主入口，不是固定队列回放：
 
 1. 输入疾病；字典可回车用内置 `knowledge/seer_vars.json`，也可给 JSON/CSV/TSV/PDF 路径。
-2. 工作台打印 3 个研究选项（A 推荐、B 治疗时机、C 老年亚组），每个都有问题、设计、终点和推荐理由。
-3. 选中后先显示锁定的任务与五步计划；回车执行，`q` 取消且不写交付。
-4. 执行时逐条打印 T1–T5、V0/V1/V2、L1 每轮修复；A 注入 3 个 SQL 缺陷走 2 轮修复，C 缺协议字段走 T2 重跑，B 一次通过。
-5. 交付目录含 `study_brief.md`、`protocol.json`、`cohort.sql`、`analysis_plan.json`、`verification.json`；完整运行记录仍是一个 episode JSON。
+2. 工作台先做 T1 检索，打印 5 条注册试验、10 个治疗臂；每个臂带 `1a` 这样的编号、治疗名、模态和年龄下限。
+3. 选臂：至少 2 个、至多 6 个，可跨试验混选；必须同时有保乳（bcs）与全切（mastectomy）臂，否则会提示重选。示例 `1a,1b,4a`。
+4. 系统综合出新目标试验：问题、设计、终点、证据试验与“为什么不是复制某一条记录”的理由。
+5. 锁定任务后回车执行；`q` 取消且不写交付。
+6. 执行阶段逐步打印真实耗时：检索、综合、协议、条件映射、建队列、写 SQL、验证修复、分析计划、终验、落盘；默认不打印 V0/V1/V2 明细，`--verbose` 才展开。
+7. 交付目录含 `study_brief.md`、`protocol.json`、`cohort.sql`、`analysis_plan.json`、`verification.json`；完整运行记录仍是一个 episode JSON。
 
-界面文案全英文；疾病名和字典路径是自由输入，演示语料固定为乳腺癌切分。
+两条可直接复现的路径：
+
+- `1a,1b,4a`：3 臂来自 2 条试验。首版 SQL 删掉 EXC-1 块并让 EXC-2 引用不存在的 CTE，V1 报 `COVERAGE.CRITERIA`、V2 报 `V2.SQL_ERROR`，L1 用 R6+R12 修 1 轮后 16/16。
+- `5a,5b`：65+ 老年亚组，预期合格数 2。协议首版缺 `handling_interim_events`，V0 结构门 + 记忆 + R8 重跑 T2；SQL 一次通过，0 轮 L1。
+
+界面文案全英文；疾病名和字典路径是自由输入，演示语料与合成队列固定为乳腺癌切分。
 
 ## 三幕演示看什么
 
@@ -53,9 +65,9 @@ python -m tests.run_tests                 # 35 项单元/集成测试
 
 ## 目录
 
-```text
+~~~text
 harness/
-  cli.py demo.py studio.py report.py episode.py contracts.py dataset.py memory.py
+  cli.py demo.py studio.py synthesis.py report.py episode.py contracts.py dataset.py memory.py
   layers/{task_spec,planner,controller,reflector}.py   七层中的 ①②③⑥
   tools/{base,t1_search,t2_protocol,t3_codes,t4_sql,t5_covariates}.py
   verifier/{v0,v1,v2}.py                              16 条断言
@@ -67,14 +79,14 @@ knowledge/{seer_vars.json,seer_overrides.json,data_dict.json,trials.json,memory/
 fixtures/{task_s1.json,t2_ok.json,t2_bad.json,t4_ok.sql,t4_bad0.sql,t4_fixed1.sql}
 configs/default.json
 tests/
-```
+~~~
 
-`knowledge/seer_vars.json` 由 `SEER.pdf` 离线解析得到，是 T3 检索与 V1 码域的共同来源；`seer_overrides.json` 是 7 个 demo 变量的人工校准（别名、dtype、sql_name）。
+`knowledge/seer_vars.json` 由 `SEER.pdf` 离线解析得到，是 T3 检索与 V1 码域的共同来源；`seer_overrides.json` 是 7 个 demo 变量的人工校准（别名、dtype、sql_name）。`knowledge/trials.json` 现在每条记录带 `arms[]`，T1 返回完整臂，供工作台跨试验组合。
 
 ## 五个工具
 
-- T1 试验检索：本地 BM25，返回 `{nct_id,title,score}`。线上应替换为 `/search`。
-- T2 协议生成：十字段 JSON（question / enrollment_count / treatments / eligibility / allocation / intervention_model / masking / primary_outcomes / secondary_outcomes / handling_interim_events）。
+- T1 试验检索：默认本地词项检索；每条记录返回 `{nct_id,title,question,arms[]}`。`--search-endpoint` 可改走远程 `POST /search`（需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`）。
+- T2 协议生成：十字段 JSON（question / enrollment_count / treatments / eligibility / allocation / intervention_model / masking / primary_outcomes / secondary_outcomes / handling_interim_events）。工作台会把选中的参考试验与臂写进提示词，要求生成**一个新比较**而不是复制单条记录。
 - T3 条件与变量：把 `eligibility` 切成 `INC-n/EXC-n`，BM25 检索字典，按 1,500 token 预算生成变量包；**必须先于 T4**。
 - T4 队列 SQL：只允许变量包里的列；单条 `SELECT`、CTE ≤ 12、每个 CTE 带 `-- @criterion`、禁省略号。
 - T5 SAP 协变量：`{disease,treatments}` → `{covariates:[...]}`，只做形态校验。
@@ -97,24 +109,41 @@ V2（落地）5 条：`EXEC.SUCCESS`、`COHORT.NONEMPTY`（200 行合成数据�
 
 ## 接真实模型
 
-1. 起一个 OpenAI 兼容服务（`/chat/completions`），或把 `backends/http.py` 换成线协议适配。
-2. 设置 `HARNESS_API_KEY`，改 `configs/default.json` 的 `http.base_url` 与 `http.model`。
-3. `python -m harness probe` 看配置；`python -m harness demo --scenario S2 --backend http` 实跑。
-4. 真实模型的输出质量必须重新评测；`scripted` 的通过率不能外推。
+通用 OpenAI 兼容服务（T2/T4/T5）：
+
+~~~bash
+export HARNESS_API_KEY=...
+python -m harness run --backend http \
+  --base-url https://your-host/v1 --model your-model \
+  --t4-base-url https://your-code-host/v1 --t4-model your-code-model
+~~~
+
+- `--t4-base-url/--t4-model` 可把写 SQL 的 T4 路由到另一个模型；不填则与 T2/T5 共用。
+- `--timeout` 控制单次调用超时；`--api-key-env` 改读哪个环境变量（默认 `HARNESS_API_KEY`）。
+- `--search-endpoint` 可把 T1 换成远程检索；接口需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`。
+
+TTE Agent 站点（2026-12-05 实测，`https://tteagent.com`）：
+
+- `GET /health` 返回 200（0.056s），但 `protocol/coder/covariate` 三个 backend 的 `base_url` 都是 `null`。
+- `POST /search` 返回 200（1.814s），确实是真实检索；但 top 5 是筛查、行为干预、药物试验，没有保乳/全切臂。
+- `POST /generate` 返回 503 `protocol backend is unavailable`（0.259s）。
+- `POST /analyze/covariates` 返回 503 `covariate backend is unavailable`（0.416s）。
+
+因此 TTE 搜索可以接进 `--search-endpoint` 做真实检索演示，但当前返回的臂不适合本仓库的乳腺癌手术合成队列；论文生成与协变量端点不可用，不能作为本轮的“真实模型”基线。
 
 ## 字典摄取
 
-```bash
+~~~bash
 python -m harness dict ingest --file path/to/SEER.pdf --out knowledge/seer_vars.json
 python -m harness dict ingest --file path/to/upload.csv --out knowledge/dicts/mine.json
 python -m harness dict review
-```
+~~~
 
 支持 PDF（SEER 版式）、CSV（name/label/type/codes 列，codes 用 `码=含义;...`）、JSON（`{variables:[...]}`）。XLSX/DOCX 未实现。解析产物记录 `provenance{file,page,line}` 与 `confidence`，`review` 列出 confidence < 0.8 的条目。
 
 ## 测试与验收
 
-`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台选 A/选 C/取消/外部字典、episode 落盘回读。
+`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台多试验三臂设计/65+ 子组/取消/外部字典、episode 落盘回读。
 
 当前实测：35/35 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
 
@@ -124,6 +153,8 @@ python -m harness dict review
 - T5 无金标，不判对错。
 - 中文报告在旧 Windows 终端可能花屏（CLI 已强制 UTF-8）。
 - `replay` 后端可复放 episode，但没有独立 CLI 子命令。
+- TTE 的 `/generate` 与 `/analyze/covariates` 当前 503；论文模型侧没有可用的在线基线。
+- 工作台的合成队列与条件仍是乳腺癌手术模板；换成其他疾病时只做流程演示，不能解释队列数。
 
 ## 迁移说明
 

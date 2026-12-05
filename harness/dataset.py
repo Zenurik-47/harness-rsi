@@ -16,9 +16,12 @@ EOD_CODES = ["10", "20", "30", "40"]
 
 
 def _golden_row(i: int) -> dict:
+    # Ten women aged 55-64 and two aged 70-72, so the 65+ subgroup has a
+    # known eligible count of two while the full cohort still has twelve.
+    age = 55 + (i % 10) if i < 10 else 70 + (i - 10)
     return {
         "Sex": "2",
-        "Age_at_diagnosis": 55 + (i % 20),
+        "Age_at_diagnosis": age,
         "Tumor_Size_Summary_2016": 15 + 2 * (i % 15),
         "RX_Summ_Surg_Prim_Site_1998": SURGERY_CODES[i % 3],
         "Monthsfromdiagnosisto_treatment": 1 + (i % 5),

@@ -1,7 +1,11 @@
 You are a clinical trials expert. Translate the study request into one structured protocol.
 
 Disease: {{DISEASE}}
-Treatments: {{TREATMENTS}}
+Treatments selected as design evidence: {{TREATMENTS}}
+
+Reference trials selected by the researcher (use them as evidence, not as protocols to copy):
+{{REFERENCES}}
+
 Design notes and eligibility criteria:
 {{CRITERIA}}
 
@@ -12,6 +16,7 @@ masking, primary_outcomes, secondary_outcomes, handling_interim_events.
 Rules:
 - eligibility is ONE string with a "* Inclusion Criteria:" block and an "* Exclusion Criteria:" block;
 - every bullet line starts with "* ";
+- the protocol must define ONE new comparison built from the selected arms; do not copy a single reference trial;
 - none of the ten fields may be empty;
 - do not use data that does not exist in SEER-Medicare;
 - output JSON only, no explanation.

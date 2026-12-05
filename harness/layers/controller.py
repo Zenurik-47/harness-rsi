@@ -13,6 +13,14 @@ from .planner import plan_for
 from .reflector import build_patches
 
 
+def _counts(verdicts: dict) -> dict:
+    counts = {"pass": 0, "fail": 0, "warn": 0, "skip": 0}
+    for verdict in verdicts.values():
+        for finding in verdict.findings:
+            counts[finding.status] = counts.get(finding.status, 0) + 1
+    return counts
+
+
 class Controller:
     def __init__(self, tools: dict, dictionary, data_dict: dict, memory=None,
                  out_dir: str = ".tmp/out", max_rounds: int = 3, max_patches: int = 3,
@@ -43,7 +51,7 @@ class Controller:
         }
 
     # ------------------------------------------------------------------- run
-    def run(self, task_spec, scenario: str = None):
+    def run(self, task_spec, scenario: str = None, t1_result=None):
         started = time.time()
         scenario = scenario or task_spec.scenario
         episode = new_episode(scenario)
@@ -52,9 +60,12 @@ class Controller:
         episode.report["plan"] = plan_for(task_spec)
         episode.report["backend"] = self.backend_name
 
-        # T1
-        result = self.tools["T1"].run(
-            {"disease": task_spec.disease, "treatments": task_spec.treatments, "top_k": 3}, ctx)
+        # T1 — reuse the retrieval the workspace already showed the user
+        if t1_result is None:
+            result = self.tools["T1"].run(
+                {"disease": task_spec.disease, "treatments": task_spec.treatments, "top_k": 3}, ctx)
+        else:
+            result = t1_result
         episode.results["T1"] = result.to_dict()
         ctx.log("tool", "T1", "ok", f"{len(result.output.get('trials', []))} trials",
                 result.meta.get("latency_ms", 0))
@@ -151,6 +162,8 @@ class Controller:
             })
             self._emit("round", episode, ctx, round=rounds[-1], verdicts=verdicts)
         episode.l1_rounds = rounds
+        self._emit("checked", episode, ctx, verdicts=verdicts,
+                   counts=_counts(verdicts), rounds=rounds)
 
         # T5
         result = self.tools["T5"].run({"protocol": protocol}, ctx)
@@ -161,10 +174,7 @@ class Controller:
 
         final = self._verify(task, ctx, prepared, criteria)
         episode.verdicts = {key: value.to_dict() for key, value in final.items()}
-        counts = {"pass": 0, "fail": 0, "warn": 0, "skip": 0}
-        for verdict in final.values():
-            for finding in verdict.findings:
-                counts[finding.status] = counts.get(finding.status, 0) + 1
+        counts = _counts(final)
         episode.report.update({
             "elapsed_s": round(time.time() - started, 2),
             "assertion_counts": counts,

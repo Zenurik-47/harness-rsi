@@ -1,20 +1,65 @@
 {
-  "_comment": "Synthetic trial records used only to exercise the T1 search interface; ids are demo ids, not real NCT numbers.",
+  "_comment": "Synthetic trial records used only to exercise the T1 retrieval interface; ids are demo ids, not real NCT numbers. Each record carries the question and the treatment arms that the researcher can select.",
   "trials": [
-    {"nct_id": "DEMO-NCT-001", "title": "Breast-conserving surgery versus mastectomy in older women",
-     "conditions": ["breast cancer"], "interventions": ["lumpectomy", "mastectomy", "radiation"],
-     "summary": "Nonrandomized comparison of survival after breast-conserving surgery plus radiation versus total mastectomy in women aged 40 and older."},
-    {"nct_id": "DEMO-NCT-002", "title": "Adjuvant endocrine therapy after breast-conserving surgery",
-     "conditions": ["breast cancer"], "interventions": ["tamoxifen", "radiation"],
-     "summary": "Endocrine therapy duration after lumpectomy in hormone-receptor positive breast cancer."},
-    {"nct_id": "DEMO-NCT-003", "title": "Sentinel node biopsy in early breast cancer",
-     "conditions": ["breast cancer"], "interventions": ["sentinel node biopsy", "axillary dissection"],
-     "summary": "Axillary staging strategies and lymphedema outcomes in early-stage breast cancer."},
-    {"nct_id": "DEMO-NCT-004", "title": "Mastectomy with immediate reconstruction",
-     "conditions": ["breast cancer"], "interventions": ["mastectomy", "reconstruction"],
-     "summary": "Reconstruction timing and surgical complications after mastectomy."},
-    {"nct_id": "DEMO-NCT-005", "title": "SEER-Medicare observational cohort of breast cancer treatment",
-     "conditions": ["breast cancer"], "interventions": ["surgery", "chemotherapy", "radiation"],
-     "summary": "Observational cohort using SEER-Medicare claims to compare treatment patterns and survival."}
+    {
+      "nct_id": "DEMO-NCT-001",
+      "title": "Breast-conserving surgery plus radiotherapy versus mastectomy in older women",
+      "question": "Among women aged 40 years or older with early-stage breast cancer, does breast-conserving surgery plus radiotherapy compared with mastectomy improve overall survival?",
+      "conditions": ["breast cancer"],
+      "interventions": ["lumpectomy", "radiation", "mastectomy"],
+      "summary": "Nonrandomized comparison of survival after breast-conserving surgery plus radiation versus total mastectomy in women aged 40 and older.",
+      "arms": [
+        {"id": "1a", "name": "Breast-conserving surgery + radiotherapy", "modality": "bcs", "age_floor": 40},
+        {"id": "1b", "name": "Mastectomy alone", "modality": "mastectomy", "age_floor": 40}
+      ]
+    },
+    {
+      "nct_id": "DEMO-NCT-002",
+      "title": "Adjuvant endocrine therapy after breast-conserving surgery",
+      "question": "Among women with hormone-receptor-positive early breast cancer, does adding adjuvant endocrine therapy after breast-conserving surgery improve survival?",
+      "conditions": ["breast cancer"],
+      "interventions": ["lumpectomy", "tamoxifen", "aromatase inhibitor"],
+      "summary": "Endocrine therapy duration after lumpectomy in hormone-receptor positive breast cancer.",
+      "arms": [
+        {"id": "2a", "name": "Breast-conserving surgery + adjuvant endocrine therapy", "modality": "bcs", "age_floor": 40},
+        {"id": "2b", "name": "Breast-conserving surgery alone", "modality": "bcs", "age_floor": 40}
+      ]
+    },
+    {
+      "nct_id": "DEMO-NCT-003",
+      "title": "Sentinel node biopsy versus axillary dissection in early breast cancer",
+      "question": "Among women with early-stage breast cancer, does sentinel node biopsy compared with axillary dissection reduce lymphedema without worsening survival?",
+      "conditions": ["breast cancer"],
+      "interventions": ["sentinel node biopsy", "axillary dissection", "lumpectomy", "mastectomy"],
+      "summary": "Axillary staging strategies and lymphedema outcomes in early-stage breast cancer.",
+      "arms": [
+        {"id": "3a", "name": "Breast-conserving surgery + sentinel node biopsy", "modality": "bcs", "age_floor": 40},
+        {"id": "3b", "name": "Mastectomy + axillary dissection", "modality": "mastectomy", "age_floor": 40}
+      ]
+    },
+    {
+      "nct_id": "DEMO-NCT-004",
+      "title": "Immediate reconstruction after mastectomy",
+      "question": "Among women undergoing mastectomy, does immediate reconstruction compared with mastectomy alone improve satisfaction without increasing complications?",
+      "conditions": ["breast cancer"],
+      "interventions": ["mastectomy", "reconstruction"],
+      "summary": "Reconstruction timing and surgical complications after mastectomy.",
+      "arms": [
+        {"id": "4a", "name": "Mastectomy + immediate reconstruction", "modality": "mastectomy", "age_floor": 40},
+        {"id": "4b", "name": "Mastectomy without reconstruction", "modality": "mastectomy", "age_floor": 40}
+      ]
+    },
+    {
+      "nct_id": "DEMO-NCT-005",
+      "title": "SEER-Medicare observational cohort of older women with breast cancer",
+      "question": "Among women aged 65 years or older with early-stage breast cancer, how do breast-conserving surgery plus radiotherapy and mastectomy compare for overall survival?",
+      "conditions": ["breast cancer"],
+      "interventions": ["surgery", "radiation", "mastectomy"],
+      "summary": "Observational cohort using SEER-Medicare claims to compare treatment patterns and survival in older women.",
+      "arms": [
+        {"id": "5a", "name": "Breast-conserving surgery + radiotherapy (older women)", "modality": "bcs", "age_floor": 65},
+        {"id": "5b", "name": "Mastectomy (older women)", "modality": "mastectomy", "age_floor": 65}
+      ]
+    }
   ]
 }

@@ -47,7 +47,7 @@ def sequences_for(scenario: str) -> dict:
 def run_task(task: TaskSpec, sequences: dict, config: dict = None,
              out_dir: str = ".tmp/out", backend_name: str = "scripted",
              on_step=None, dictionary=None, data_dict: dict = None,
-             scenario: str = None) -> object:
+             scenario: str = None, t1_result=None) -> object:
     """Run one controller episode for an arbitrary task and backend queue."""
     config = config or {}
     if dictionary is None:
@@ -66,11 +66,17 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
         backend = HttpBackend(http_cfg.get("base_url", "http://127.0.0.1:8000/v1"),
                               http_cfg.get("model", "local-model"),
                               http_cfg.get("api_key_env", "HARNESS_API_KEY"),
-                              int(http_cfg.get("timeout_s", 120)))
+                              int(http_cfg.get("timeout_s", 120)),
+                              models=http_cfg.get("models") or {},
+                              base_urls=http_cfg.get("base_urls") or {})
 
     vers = config.get("verifier", {})
+    search_cfg = config.get("search", {})
     tools = {
-        "T1": TrialSearch(str(ROOT / "knowledge" / "trials.json")),
+        "T1": TrialSearch(str(ROOT / "knowledge" / "trials.json"),
+                          endpoint=search_cfg.get("endpoint", ""),
+                          timeout_s=int(search_cfg.get("timeout_s", 30)),
+                          api_key_env=search_cfg.get("api_key_env", "TTE_API_KEY")),
         "T2": ProtocolGenerator(backend),
         "T3": CodeMapper(dictionary, budget_tokens=int(config.get("dict", {}).get("budget_tokens", 1500))),
         "T4": SqlGenerator(backend),
@@ -82,7 +88,7 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
         max_patches=int(vers.get("max_patches", 3)),
         backend_name=backend_name, on_step=on_step,
     )
-    return controller.run(task, scenario or task.scenario)
+    return controller.run(task, scenario or task.scenario, t1_result=t1_result)
 
 
 def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",

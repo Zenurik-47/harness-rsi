@@ -1,678 +1,574 @@
-"""Interactive study workspace for the Harness.
+"""Interactive research studio.
 
-This is the product-facing demo flow: the user enters a disease, optionally
-points at a data dictionary, chooses one of several study options, and then
-watches the agent call tools, pass verification, repair its own SQL, and write
-a delivery bundle.
+The flow follows the paper: retrieve registered trials, show each trial as a
+comparison question with its treatment arms, let the user combine arms from
+several trials into one new target trial, then run the five-tool pipeline.
 
-The clinical answers are pre-computed for the demo, but every verifier, SQL
-parse, SQLite execution, and repair decision runs through the real controller.
+By default the screen shows stages, real elapsed time and the final assertion
+count. Verifier findings and repair rules are only shown with --verbose.
 """
 from __future__ import annotations
 
-import copy
 import json
-import re
+import shutil
 import textwrap
-from dataclasses import dataclass
+import time
 from pathlib import Path
 
+from .backends.base import BackendError
+from .contracts import TaskContext, ToolError
 from .demo import run_task
-from .dict.ingest import ingest_file
-from .dict.model import load_dictionary
 from .layers.task_spec import TaskSpec
+from .synthesis import flatten_arms, parse_selection, synthesize
+from .tools.t1_search import TrialSearch
 
 ROOT = Path(__file__).resolve().parent.parent
-RULE = "=" * 78
-THIN = "-" * 78
-
-PATCH_GUIDANCE = {
-    "R1": "Expand the ellipsis; write every code value or use BETWEEN.",
-    "R2": "Remove explanatory prose; comments may only carry criterion tags.",
-    "R3": "Add one -- @criterion tag to every CTE, using the criterion IDs.",
-    "R4": "Use a code value that exists in the data dictionary domain.",
-    "R5": "Keep code values quoted and preserve leading zeros.",
-    "R6": "Add the missing criterion CTE and remove any extra CTE.",
-    "R7": "Use only columns that appear in the T3 variable package.",
-    "R8": "Fill the missing protocol field before coding continues.",
-    "R9": "Keep the cohort and time window consistent with the protocol.",
-    "R10": "Extend follow-up to cover the protocol time window.",
-    "R11": "Remove contradictory equality or inequality predicates.",
-    "R12": "Rewrite the SQL so it executes on the analytic extract.",
-}
+RULE = "=" * 72
+THIN = "-" * 72
 
 
 class StudioExit(Exception):
-    """Raised when the user closes the session."""
+    """The user cancelled, or the run cannot continue."""
 
 
-@dataclass
-class StudyOption:
-    key: str
-    title: str
-    subtitle: str
-    question: str
-    design: str
-    outcomes: list
-    rationale: str
-    scenario: str
-    protocol_variant: str
-    sql_variant: str
-    covariates: list
-    age_floor: int = 40
-    expected: int = 12
-    recommended: bool = False
+def _meta(result) -> dict:
+    meta = result.meta
+    return meta if isinstance(meta, dict) else meta.to_dict()
 
 
-def _read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+def _counts(verdicts: dict) -> dict:
+    counts = {"pass": 0, "fail": 0, "warn": 0, "skip": 0}
+    for verdict in verdicts.values():
+        for finding in verdict.findings:
+            counts[finding.status] = counts.get(finding.status, 0) + 1
+    return counts
 
 
-def _fixture(name: str) -> str:
-    return _read(ROOT / "fixtures" / name)
+def _counts_text(counts: dict) -> str:
+    total = sum(counts.values())
+    return (f"{counts.get('pass', 0)}/{total} pass"
+            f" | {counts.get('fail', 0)} fail"
+            f" | {counts.get('warn', 0)} warn"
+            f" | {counts.get('skip', 0)} skip")
 
 
 def _criteria(age_floor: int) -> list:
     return [
-        {"id": "INC-1", "type": "inclusion", "text": "Female patients (Sex = 2)."},
-        {"id": "INC-2", "type": "inclusion",
-         "text": f"Age {age_floor} years or older at diagnosis."},
-        {"id": "INC-3", "type": "inclusion",
-         "text": "Tumor size between 10 and 50 mm."},
-        {"id": "INC-4", "type": "inclusion",
-         "text": "Breast-conserving surgery or mastectomy of the primary site."},
-        {"id": "INC-5", "type": "inclusion",
-         "text": "Treatment started within 6 months of diagnosis."},
-        {"id": "EXC-1", "type": "exclusion",
-         "text": "Non-malignant behavior (Behavior code not 3)."},
-        {"id": "EXC-2", "type": "exclusion",
-         "text": "Unknown extent of disease (EOD extent 99)."},
+        {"id": "INC-1", "text": "Female patients (Sex = 2)."},
+        {"id": "INC-2", "text": f"Age {age_floor} years or older at diagnosis."},
+        {"id": "INC-3", "text": "Tumor size between 10 and 50 mm."},
+        {"id": "INC-4", "text": "Breast-conserving surgery or mastectomy of the primary site."},
+        {"id": "INC-5", "text": "Treatment started within 6 months of diagnosis."},
+        {"id": "EXC-1", "text": "Non-malignant behavior (Behavior code not 3)."},
+        {"id": "EXC-2", "text": "Unknown extent of disease (EOD extent 99)."},
     ]
 
 
 def _eligibility(criteria: list) -> str:
     lines = ["* Inclusion Criteria:"]
-    lines += ["* " + c["text"] for c in criteria if c["type"] == "inclusion"]
+    lines += [f"* {c['text']}" for c in criteria if c["id"].startswith("INC")]
     lines += ["* Exclusion Criteria:"]
-    lines += ["* " + c["text"] for c in criteria if c["type"] == "exclusion"]
+    lines += [f"* {c['text']}" for c in criteria if c["id"].startswith("EXC")]
     return "\n".join(lines)
 
 
-def options_for(disease: str) -> list:
-    """Return the curated study frames for the bundled breast-cancer extract."""
-    return [
-        StudyOption(
-            key="A",
-            title="Comparative effectiveness",
-            subtitle="Breast-conserving surgery vs mastectomy",
-            question=("Among women aged 40 years or older with early-stage breast cancer, "
-                      "does breast-conserving surgery compared with mastectomy improve "
-                      "overall survival?"),
-            design="Retrospective cohort; nonrandomized; 24-month follow-up",
-            outcomes=["Overall survival", "Treatment timing"],
-            rationale=("Directly answers the request and exercises the full verification "
-                       "and repair path."),
-            scenario="STUDIO_A",
-            protocol_variant="clean",
-            sql_variant="repair-demo",
-            covariates=["age", "sex", "tumor_size", "surgery_type", "behavior_code"],
-            age_floor=40,
-            expected=12,
-            recommended=True,
-        ),
-        StudyOption(
-            key="B",
-            title="Treatment timing",
-            subtitle="Time from diagnosis to definitive surgery",
-            question=("Among women aged 40 years or older with early-stage breast cancer, "
-                      "is a longer interval from diagnosis to definitive surgery associated "
-                      "with worse overall survival?"),
-            design="Retrospective cohort; exposure is months to treatment; 24-month follow-up",
-            outcomes=["Overall survival", "Time from diagnosis to surgery"],
-            rationale=("Uses the same eligible cohort but changes the estimand, so it works "
-                       "as a pre-specified secondary analysis."),
-            scenario="STUDIO_B",
-            protocol_variant="clean",
-            sql_variant="clean",
-            covariates=["age", "sex", "tumor_size", "surgery_type", "time_to_surgery"],
-            age_floor=40,
-            expected=12,
-        ),
-        StudyOption(
-            key="C",
-            title="Older-adult subgroup",
-            subtitle="Women aged 65 years or older",
-            question=("Among women aged 65 years or older with early-stage breast cancer, "
-                      "does breast-conserving surgery compared with mastectomy improve "
-                      "overall survival?"),
-            design="Pre-specified subgroup; same cohort restricted to age 65+; 24-month follow-up",
-            outcomes=["Overall survival", "Treatment timing"],
-            rationale=("Tests whether the main result holds in older patients, where "
-                       "treatment selection differs."),
-            scenario="STUDIO_C",
-            protocol_variant="missing-field",
-            sql_variant="age65",
-            covariates=["age", "sex", "tumor_size", "surgery_type", "behavior_code"],
-            age_floor=65,
-            expected=2,
-        ),
-    ]
-
-
-def build_task(option: StudyOption, disease: str) -> TaskSpec:
-    criteria = _criteria(option.age_floor)
+def build_task(disease: str, design: dict) -> TaskSpec:
     return TaskSpec(
-        scenario=option.scenario,
+        scenario="STUDIO_MULTI",
         disease=disease,
-        treatments=["breast-conserving surgery", "mastectomy"],
-        criteria=criteria,
-        question=option.question,
+        treatments=list(design["treatments"]),
+        criteria=_criteria(design["age_floor"]),
+        question=design["question"],
+        references=list(design["references"]),
     )
 
 
-def build_protocol(option: StudyOption, task: TaskSpec, base: dict) -> dict:
-    protocol = copy.deepcopy(base)
-    protocol["question"] = option.question
-    protocol["enrollment_count"] = option.expected
+def build_protocol(task: TaskSpec, design: dict, base: dict) -> dict:
+    protocol = json.loads(json.dumps(base))
+    protocol["question"] = design["question"]
+    protocol["enrollment_count"] = design["expected"]
     protocol["treatments"] = [
-        {"group": "Breast-conserving surgery", "treatment": "Lumpectomy followed by radiation"},
-        {"group": "Mastectomy", "treatment": "Total mastectomy"},
+        {"group": f"Arm {i + 1}: {name}", "treatment": name}
+        for i, name in enumerate(design["treatments"])
     ]
     protocol["eligibility"] = _eligibility(task.criteria)
-    if option.key == "B":
-        protocol["primary_outcomes"] = [{
-            "measure": "Overall survival",
-            "description": "Time from diagnosis to death from any cause",
-            "timeFrame": "24 months",
-        }]
-        protocol["secondary_outcomes"] = [{
-            "measure": "Time from diagnosis to surgery",
-            "description": "Months from diagnosis to first definitive surgery",
-            "timeFrame": "6 months",
-        }]
-    else:
-        protocol["primary_outcomes"] = [{
-            "measure": "Overall survival",
-            "description": "Time from diagnosis to death from any cause",
-            "timeFrame": "24 months",
-        }]
-        protocol["secondary_outcomes"] = [{
-            "measure": "Treatment timing",
-            "description": "Months from diagnosis to first treatment",
-            "timeFrame": "6 months",
-        }]
+    protocol["allocation"] = "Randomized"
+    protocol["intervention_model"] = "Parallel Assignment"
+    protocol["masking"] = "None (Open Label)"
     return protocol
 
 
-def build_sequences(option: StudyOption, protocol: dict) -> dict:
-    protocol_ok = protocol
-    t2_queue = [{"output": protocol_ok, "variant": "studio-" + option.key}]
-    if option.protocol_variant == "missing-field":
-        bad = copy.deepcopy(protocol_ok)
-        bad.pop("handling_interim_events", None)
-        t2_queue = [
-            {"output": bad, "variant": "missing-field"},
-            {"output": protocol_ok, "variant": "repaired"},
-        ]
+def _drop_exc1_block(sql: str) -> str:
+    start = sql.find("-- @criterion: EXC-1")
+    if start < 0:
+        return sql
+    end = sql.find("-- @criterion: EXC-2", start)
+    if end < 0:
+        return sql
+    return sql[:start] + sql[end:]
 
-    sql_ok = _fixture("t4_ok.sql")
-    if option.age_floor != 40:
-        sql_ok = sql_ok.replace("Age_at_diagnosis >= 40",
-                                f"Age_at_diagnosis >= {option.age_floor}")
-    if option.sql_variant == "repair-demo":
-        sql_queue = [
-            {"output": {"sql": _fixture("t4_bad0.sql")}, "variant": "defect-3"},
-            {"output": {"sql": _fixture("t4_fixed1.sql")}, "variant": "fix-round-1"},
-            {"output": {"sql": sql_ok}, "variant": "fix-round-2"},
-        ]
-    else:
-        sql_queue = [{"output": {"sql": sql_ok}}]
-    return {"T2": t2_queue, "T4": sql_queue, "T5": [{"output": option.covariates}]}
+
+def build_sequences(design: dict, protocol: dict) -> dict:
+    base_sql = (ROOT / "fixtures" / "t4_ok.sql").read_text(encoding="utf-8")
+    clean_sql = base_sql.replace("Age_at_diagnosis >= 40", f"Age_at_diagnosis >= {design['age_floor']}")
+    bad_sql = clean_sql.replace(f"Age_at_diagnosis >= {design['age_floor']}", "Age_at_diagnosis >= 40")
+    if design["age_floor"] == 40 and "mastectomy" in design["modalities"]:
+        bad_sql = bad_sql.replace("    OR (Surgery_type IN ('20','30','40'))",
+                                  "    OR (Surgery_type IN ('20','21','22','30','40'))")
+        bad_sql = _drop_exc1_block(bad_sql)
+    bad_t2 = json.loads(json.dumps(protocol))
+    if design["age_floor"] >= 65:
+        bad_t2.pop("handling_interim_events", None)
+    return {
+        "T2": [
+            {"output": bad_t2, "variant": "missing-interim"},
+            {"output": protocol, "variant": "repaired"},
+            {"output": protocol, "variant": "stable"},
+        ],
+        "T4": (
+            [{"output": {"sql": clean_sql}, "variant": "clean"}]
+            if design["age_floor"] >= 65
+            else [
+                {"output": {"sql": bad_sql}, "variant": "defect"},
+                {"output": {"sql": clean_sql}, "variant": "fixed-1"},
+                {"output": {"sql": clean_sql}, "variant": "fixed-2"},
+            ]
+        ),
+        "T5": [{"output": ["age", "sex", "tumor_size", "surgery_type", "behavior_code"]}],
+    }
 
 
 class Studio:
-    def __init__(self, config: dict = None, out_dir: str = ".tmp/out",
-                 delivery_root: str = ".tmp/deliveries",
-                 backend_name: str = "scripted", ask=None):
-        self.config = config or {}
+    def __init__(self, config: dict, out_dir: str, delivery_root: str,
+                 backend_name: str = "scripted", verbose: bool = False, ask=None):
+        self.config = config
         self.out_dir = out_dir
         self.delivery_root = delivery_root
         self.backend_name = backend_name
-        self.ask_fn = ask
-        self.step = 0
-        self.episode = None
-        self.option = None
-        self.task = None
-        self.dictionary = None
-
-    # ------------------------------------------------------------- input
-    def _ask(self, prompt: str) -> str:
-        try:
-            if self.ask_fn is not None:
-                return self.ask_fn(prompt)
-            return input(prompt)
-        except EOFError as exc:
-            raise StudioExit("stdin closed") from exc
-
-    def _paragraph(self, label: str, text: str) -> None:
-        body = textwrap.fill(str(text), width=72,
-                             subsequent_indent=" " * (len(label) + 2))
-        print(f"  {label}  {body}")
-
-    def run(self) -> int:
-        try:
-            return self._flow()
-        except StudioExit as exc:
-            print(f"\nSession closed: {exc}. No delivery was written.")
-            return 130
-        except KeyboardInterrupt:
-            print("\nInterrupted. No delivery was written.")
-            return 130
-
-    def _flow(self) -> int:
-        self._banner()
-        disease = self._ask_disease()
-        self.dictionary = self._load_dictionary()
-        options = options_for(disease)
-        if "breast" not in disease.lower():
-            print()
-            print("  Note: this workspace ships a curated breast-cancer extract.")
-            print("  I will use it to show the workflow; the request text is kept as entered.")
-        self._print_options(options)
-        option = self._choose(options)
-        self.option = option
-        task = build_task(option, disease)
-        self.task = task
-        self._print_lock(option, task)
-        self._print_plan(option, task)
-        answer = self._ask("\nPress Enter to run the plan, or q to cancel: ").strip().lower()
-        if answer in ("q", "quit", "exit"):
-            raise StudioExit("cancelled before execution")
-
-        base_protocol = json.loads(_fixture("t2_ok.json"))
-        protocol = build_protocol(option, task, base_protocol)
-        sequences = build_sequences(option, protocol)
-        data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
-        data_dict["expected_eligible"] = option.expected
-
-        print("\nAgent: starting the study. I will report each tool call as it completes.")
-        episode = run_task(
-            task, sequences, self.config, self.out_dir, self.backend_name,
-            on_step=self._on_step, dictionary=self.dictionary, data_dict=data_dict,
-            scenario=option.scenario,
+        self.verbose = verbose
+        self.ask = ask or input
+        self.config_dir = Path(config.get("_path", ".")).resolve().parent
+        search = config.get("search", {})
+        self.search = TrialSearch(
+            endpoint=search.get("endpoint", ""),
+            timeout_s=int(search.get("timeout_s", 30)),
+            api_key_env=search.get("api_key_env", "TTE_API_KEY"),
         )
-        self.episode = episode
-        paths = self._write_delivery(episode, option, protocol)
-        self._print_delivery(episode, paths)
-        return 0
+        self.task = None
+        self.trials = []
+        self.arms = []
+        self.selected = []
+        self.design = None
+        self.dictionary = None
+        self.dictionary_label = ""
+        self.episode = None
+        self.stage_no = 0
+        self.step = 0
+        self._last_tick = time.perf_counter()
+        self._t1_event = None
+        self._gate_event = None
+        self._repair_rounds = 0
+
+    # --------------------------------------------------------------- plumbing
+    def _mark(self) -> None:
+        self._last_tick = time.perf_counter()
+
+    def _paragraph(self, label: str, text: str, width: int = 68) -> None:
+        body = textwrap.wrap(" ".join(str(text).split()), width=width) or [""]
+        first = f"    {label:<15}{body[0]}" if label else f"    {body[0]}"
+        print(first)
+        for line in body[1:]:
+            print(f"    {'':<12}{line}")
+
+    def _stage(self, title: str, detail: str = "") -> None:
+        now = time.perf_counter()
+        elapsed = now - self._last_tick
+        self._last_tick = now
+        self.stage_no += 1
+        print(f"  [{self.stage_no:02d}] {title:<34} {elapsed:6.3f}s")
+        if detail:
+            print(f"       {detail}")
 
     def _banner(self) -> None:
         print(RULE)
-        print("  HARNESS  /  Clinical study workspace")
-        print("  From a clinical question to a verified cohort definition")
+        print("  Harness research studio")
         print(RULE)
-        print("  The agent grounds the request, drafts a protocol, maps variables,")
-        print("  writes cohort SQL, verifies it, repairs it when needed, and delivers")
-        print("  a study bundle. All clinical answers in this demo are pre-computed;")
-        print("  the verifiers and the SQLite execution are real.")
+        print("  Retrieval finds registered trials. Each arm is a treatment strategy.")
+        print("  Combine arms from one or more trials into a new target trial, then")
+        print("  the pipeline drafts the protocol, cohort SQL and analysis plan.")
+        if self.backend_name == "http":
+            print("  Backend: live HTTP model calls. Timings include network and generation.")
+        else:
+            print("  Backend: scripted demo fixtures. Answers are pre-computed; timings")
+            print("           are real local time, not model latency.")
+        if self.verbose:
+            print("  Verification detail: on (--verbose).")
         print()
+
+    # ------------------------------------------------------------------- flow
+    def run(self) -> int:
+        try:
+            self._flow()
+        except StudioExit as exc:
+            print(f"\n  Run stopped: {exc}. No delivery was written.")
+            return 130 if "cancel" in str(exc).lower() else 2
+        except (ToolError, BackendError) as exc:
+            print(f"\n  Run failed: {exc}. No delivery was written.")
+            return 2
+        return 0
+
+    def _flow(self) -> None:
+        self._banner()
+        disease = self._ask_disease()
+        self._mark()
+        trials = self._search(disease)
+        if not trials:
+            raise StudioExit("no reference trials matched this disease")
+        self.trials = trials
+        self.arms = flatten_arms(trials)
+        self._stage("Searching registered trials",
+                    f"{len(trials)} candidate protocols | {len(self.arms)} treatment arms | source {self._search_source}")
+        self._print_trials()
+        self.selected = self._choose_arms()
+        self._mark()
+        self.design = synthesize(disease, self.selected)
+        self._stage("Synthesizing a new target trial",
+                    f"{len(self.selected)} arms from {len(self.design['references'])} trial(s)")
+        self._print_synthesis()
+        self.dictionary = self._load_dictionary()
+        self.task = build_task(disease, self.design)
+        self._print_lock()
+        if self._ask_confirm() is False:
+            raise StudioExit("cancelled by user")
+        base = json.loads((ROOT / "fixtures" / "t2_ok.json").read_text(encoding="utf-8"))
+        protocol = build_protocol(self.task, self.design, base)
+        sequences = build_sequences(self.design, protocol)
+        data_dict = self._load_data_dict()
+        print("\n  Agent: running the study. Verification findings stay hidden unless")
+        print("         you started with --verbose.\n")
+        episode = run_task(
+            self.task, sequences, self.config, self.out_dir,
+            backend_name=self.backend_name, on_step=self._on_step,
+            dictionary=self.dictionary, data_dict=data_dict,
+            scenario=self.task.scenario, t1_result=self._t1_event,
+        )
+        self.episode = episode
+        paths = self._write_delivery(episode, protocol)
+        self._print_delivery(paths)
 
     def _ask_disease(self) -> str:
-        print("  Start a new study.")
-        print()
+        print("  What disease should the extract cover?")
         while True:
-            raw = self._ask("What disease or condition do you want to study?\n> ").strip()
+            raw = self.ask("Disease> ").strip()
             if raw.lower() in ("q", "quit", "exit"):
-                raise StudioExit("cancelled at the request")
+                raise StudioExit("cancelled by user")
             if raw:
-                return raw
-            print("  Please enter a disease or condition, for example: breast cancer.")
+                break
+            print("  Enter a disease, for example breast cancer.")
+        if "breast" not in raw.lower():
+            print("  Note: the bundled registry and code tables cover breast cancer in this build.")
+        return raw
+
+    def _search(self, disease: str):
+        try:
+            result = self.search.run({"disease": disease, "top_k": 5}, TaskContext())
+        except ToolError as exc:
+            print(f"  Search failed: {exc.detail or exc.code}")
+            raise StudioExit("search endpoint unavailable")
+        self._t1_event = result
+        self._search_source = result.output.get("source", "registry")
+        return result.output.get("trials", [])
+
+    def _print_trials(self) -> None:
+        print()
+        print(f"  {len(self.trials)} registered protocols found. Each card is one record;")
+        print("  the arms below it are the treatment strategies you can combine.")
+        for index, trial in enumerate(self.trials, 1):
+            print()
+            print(f"  [{index}] {trial['nct_id']}  {trial['title']}")
+            self._paragraph("Question", trial.get("question") or trial.get("summary", ""), 64)
+            for arm in trial.get("arms") or []:
+                print(f"      {arm['id']:<4}{arm['name']}  [{arm.get('modality', 'other')}, age {arm.get('age_floor', 40)}+]")
+
+    def _choose_arms(self):
+        print()
+        print("  Select the arms to use as design evidence. You can mix arms from")
+        print("  different trials. Example: 1a,1b,4a")
+        while True:
+            raw = self.ask("Arms> ").strip()
+            if raw.lower() in ("q", "quit", "exit"):
+                raise StudioExit("cancelled by user")
+            selected, bad = parse_selection(raw, self.arms)
+            if bad:
+                print(f"  Not a valid arm id: {', '.join(bad)}")
+                continue
+            if len(selected) < 2:
+                print("  Select at least two arms to define a comparison.")
+                continue
+            if len(selected) > 6:
+                print("  Select at most six arms.")
+                continue
+            modalities = {arm.get("modality", "other") for arm in selected}
+            if "other" in modalities:
+                print("  This extract can only operationalize bcs and mastectomy arms.")
+                continue
+            if not {"bcs", "mastectomy"} <= modalities:
+                print("  The comparison needs at least one bcs arm and one mastectomy arm.")
+                continue
+            return selected
+
+    def _print_synthesis(self) -> None:
+        design = self.design
+        print()
+        print(THIN)
+        print("  NEW TARGET TRIAL")
+        print(THIN)
+        self._paragraph("Question", design["question"])
+        self._paragraph("Design", design["design"])
+        self._paragraph("Outcomes", ", ".join(design["outcomes"]))
+        self._paragraph("Evidence", f"{len(design['references'])} registered trial(s), no single one tests this comparison")
+        for reference in design["references"]:
+            print(f"      {reference['nct_id']}  arms {', '.join(reference['arm_ids'])}")
+        self._paragraph("Rationale", design["rationale"])
 
     def _load_dictionary(self):
-        print()
-        print("  Data dictionary (optional)")
-        print("  Press Enter to use the bundled SEER-Medicare dictionary, or enter a")
-        print("  path to a JSON, CSV, or PDF dictionary.")
-        default_path = self.config.get("dict", {}).get(
-            "path", str(ROOT / "knowledge" / "seer_vars.json"))
-        while True:
-            raw = self._ask("> ").strip().strip('"')
-            if raw.lower() in ("q", "quit", "exit"):
-                raise StudioExit("cancelled at the dictionary")
-            if not raw:
-                path = Path(default_path)
-                try:
-                    dictionary = load_dictionary(str(path))
-                except Exception as exc:  # pragma: no cover - environment error
-                    print(f"  Could not load the bundled dictionary: {exc}")
-                    raise StudioExit("bundled dictionary unavailable")
-                source = "bundled"
-                break
-            path = Path(raw).expanduser()
-            if not path.is_absolute():
-                path = Path.cwd() / path
-            if not path.exists():
-                print(f"  File not found: {path}")
-                print("  Try again, or press Enter for the bundled dictionary.")
-                continue
-            try:
-                if path.suffix.lower() == ".json":
-                    dictionary = load_dictionary(str(path))
-                elif path.suffix.lower() in (".csv", ".tsv", ".pdf"):
-                    dictionary = ingest_file(str(path))
-                else:
-                    print("  Supported formats: .json, .csv, .tsv, .pdf.")
-                    continue
-            except Exception as exc:
-                print(f"  Could not read that dictionary: {exc}")
-                print("  Try another file, or press Enter for the bundled dictionary.")
-                continue
-            source = path.name
-            break
-        coded = sum(1 for v in dictionary.variables if v.domain_type != "unknown")
-        print(f"  Loaded {source}: {len(dictionary.variables)} variables, "
-              f"{coded} with code lists, version {dictionary.dict_version or 'n/a'}.")
-        return dictionary
+        from .dict.model import load_dictionary
+        path = self.config.get("dict", {}).get("path", "knowledge/seer_vars.json")
+        resolved = (ROOT / path).resolve() if not Path(path).is_absolute() else Path(path)
+        self.dictionary_label = resolved.name
+        return load_dictionary(str(resolved))
 
-    def _print_options(self, options: list) -> None:
-        print()
-        print("  I found three study options that fit this request and the extract.")
-        for index, option in enumerate(options, 1):
-            tag = "  (recommended)" if option.recommended else ""
-            print()
-            print(f"  [{index}] {option.title}{tag}")
-            self._paragraph("Topic", option.subtitle)
-            self._paragraph("Question", option.question)
-            self._paragraph("Design", option.design)
-            self._paragraph("Outcomes", "; ".join(option.outcomes))
-            self._paragraph("Why", option.rationale)
+    def _load_data_dict(self) -> dict:
+        data = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
+        data["expected_eligible"] = self.design["expected"]
+        return data
 
-    def _choose(self, options: list) -> StudyOption:
-        print()
-        while True:
-            raw = self._ask("Select a study option [1-3], or q to cancel: ").strip().lower()
-            if raw in ("q", "quit", "exit"):
-                raise StudioExit("cancelled at option selection")
-            if raw.isdigit() and 1 <= int(raw) <= len(options):
-                return options[int(raw) - 1]
-            print(f"  Enter a number from 1 to {len(options)}, or q to cancel.")
-
-    def _print_lock(self, option: StudyOption, task: TaskSpec) -> None:
+    def _print_lock(self) -> None:
         print()
         print(THIN)
-        print(f"  Study locked: {option.title}")
-        self._paragraph("Disease", task.disease)
-        self._paragraph("Comparison", " vs ".join(task.treatments))
-        self._paragraph("Cohort", f"{len(task.criteria)} criteria; age {option.age_floor}+; "
-                                 f"expected eligible rows {option.expected}")
-        self._paragraph("Dictionary", f"{len(self.dictionary.variables)} variables; "
-                                     f"{self.dictionary.dict_version or 'n/a'}")
+        print("  Study locked")
         print(THIN)
+        self._paragraph("Disease", self.task.disease)
+        self._paragraph("Comparison", " vs ".join(self.design["treatments"]))
+        self._paragraph("Cohort", f"women aged {self.design['age_floor']}+; expected eligible = {self.design['expected']}")
+        self._paragraph("Dictionary", self.dictionary_label)
+        self._paragraph("Backend", "live HTTP model calls" if self.backend_name == "http" else "scripted demo fixtures")
 
-    def _print_plan(self, option: StudyOption, task: TaskSpec) -> None:
-        print()
-        print("  Agent plan")
-        steps = [
-            ("T1", "Search registered trials for reference protocols"),
-            ("T2", "Draft the structured protocol from the request"),
-            ("V0", "Gate the protocol schema before any coding starts"),
-            ("T3", "Map each criterion to variables and code lists"),
-            ("DATA", "Build the 200-row synthetic analytic extract"),
-            ("T4", "Write one SQLite cohort query from the variable package"),
-            ("V0/V1/V2", "Verify syntax, coding, coverage, and execution"),
-            ("L1", "Repair any failed assertion, up to three rounds"),
-            ("T5", "Extract the covariates for the analysis plan"),
-            ("DELIVERY", "Write the protocol, cohort SQL, and study brief"),
-        ]
-        for index, (tool, text) in enumerate(steps, 1):
-            print(f"    {index:2}. {tool:9} {text}")
-        print()
-        print("  The agent may repair its own SQL. Repairs are bounded and rule-driven;")
-        print("  the model rewrites, the verifier decides whether the rewrite is acceptable.")
+    def _ask_confirm(self):
+        raw = self.ask("\nProceed with this design? [Enter=yes, q=cancel]: ").strip().lower()
+        if raw in ("q", "quit", "exit"):
+            return False
+        return True
 
-    # ---------------------------------------------------------- live events
+    # -------------------------------------------------------------- rendering
     def _on_step(self, event: dict):
+        stage = event.get("stage")
         self.step += 1
-        stage = event["stage"]
         handler = getattr(self, f"_show_{stage}", None)
-        if handler is not None:
+        if handler:
             handler(event)
         return None
 
-    def _head(self, number: int, title: str, subtitle: str = "") -> None:
-        print()
-        print(f"  [{number:02d}] {title}")
-        if subtitle:
-            print(f"       {subtitle}")
+    def _show_t1(self, event: dict) -> None:
+        # The pre-search stage already reported retrieval; keep this silent.
+        if self.verbose:
+            result = event["result"]
+            print(f"       T1 record: {len(result.output.get('trials', []))} trials, source {result.output.get('source', '')}")
 
-    def _show_t1(self, event) -> None:
+    def _show_t2(self, event: dict) -> None:
         result = event["result"]
-        trials = result.output.get("trials") or []
-        self._head(self.step, "T1  Search registered trials", "local index; no model call")
-        for trial in trials:
-            print(f"       {trial.get('nct_id', ''):14} score={trial.get('score')}  "
-                  f"{str(trial.get('title', ''))[:62]}")
-        print(f"       {len(trials)} candidate protocols retained as background evidence.")
+        self._stage("Protocol drafted",
+                    f"{len(result.output)} fields | model {_meta(result).get('model_version', '')} | prompt {str(_meta(result).get('prompt_hash', ''))[:12]}")
 
-    def _show_t2(self, event) -> None:
-        result = event["result"]
-        protocol = result.output
-        meta = getattr(result, "meta", {}) or {}
-        eligibility = str(protocol.get("eligibility") or "")
-        self._head(self.step, "T2  Draft structured protocol", "model call; scripted demo backend")
-        print(f"       model={meta.get('model_version', 'scripted')}  "
-              f"prompt={str(meta.get('prompt_hash', ''))[:12]}  "
-              f"tokens_in={meta.get('tokens_in')}")
-        print(f"       fields={len(protocol)}  eligibility_lines={len(eligibility.splitlines())}")
-        print(f"       question: {str(protocol.get('question', ''))[:88]}")
-
-    def _show_gate(self, event) -> None:
+    def _show_gate(self, event: dict) -> None:
         verdict = event["verdict"]
-        episode = event["episode"]
-        self._head(self.step, "V0  Protocol gate", "schema and empty-field checks")
-        print(f"       status={verdict.status.upper()}")
-        fails = [f for f in verdict.findings if f.status == "fail"]
-        for finding in fails:
-            print(f"       {finding.code}: {finding.message}")
-        if fails and episode.memory:
-            print(f"       recalled {len(episode.memory)} prior episode(s): "
-                  + ", ".join(item["id"] for item in episode.memory))
-        if "T2_repair" in episode.results:
-            before = len(episode.results["T2"]["output"])
-            after = len(episode.results["T2_repair"]["output"])
-            print(f"       repaired protocol: {before} -> {after} fields; "
-                  f"gate={episode.report.get('protocol_gate')}")
-        if not fails:
-            print("       protocol is structurally valid; coding may start.")
+        self._gate_event = verdict
+        if not self.verbose:
+            return
+        print(f"       protocol gate: {verdict.status}")
+        for finding in verdict.findings:
+            print(f"       {finding.assertion:<24}{finding.status:<6}{finding.code}")
 
-    def _show_t3(self, event) -> None:
+    def _show_t3(self, event: dict) -> None:
         result = event["result"]
-        out = result.output
-        bundle = out.get("bundle") or {}
-        variables = bundle.get("variables") or []
-        self._head(self.step, "T3  Map variables and codes", "local dictionary index; no model call")
-        print(f"       criteria={len(out.get('criteria') or [])}  "
-              f"variables={len(variables)}  tokens={bundle.get('tokens_est')}")
-        print(f"       dictionary={getattr(result, 'meta', {}).get('dict_version', '')}")
-        names = ", ".join(str(v.get("sql_name", "")) for v in variables[:6])
-        print(f"       sample columns: {names}")
+        bundle = result.output["bundle"]
+        self._stage("Mapping criteria to variables",
+                    f"{len(bundle.get('variables', []))} variables | {bundle.get('tokens_est', 0)} token package | {len(result.output['criteria'])} criteria")
 
-    def _show_data(self, event) -> None:
+    def _show_data(self, event: dict) -> None:
         prepared = event["prepared"]
-        self._head(self.step, "DATA  Build the analytic extract", "SQLite in memory")
-        print(f"       table=seer_base  rows={prepared.get('rows')}  "
-              f"columns={len(prepared.get('columns') or [])}  "
-              f"known_eligible={prepared.get('expected')}")
-        print("       synthetic rows only; every verifier query runs on this extract.")
+        self._stage("Building the analytic extract",
+                    f"{prepared['rows']} rows | expected eligible = {prepared['expected']}")
 
-    def _show_t4(self, event) -> None:
+    def _show_t4(self, event: dict) -> None:
         result = event["result"]
-        sql = str(result.output.get("sql") or "")
-        tags = re.findall(r"--\s*@criterion:\s*([A-Za-z0-9_-]+)", sql)
-        criteria = [c.get("id") for c in event["ctx"].criteria]
-        missing = [cid for cid in criteria if cid not in tags]
-        self._head(self.step, "T4  Write cohort SQL", "model call; one SQLite SELECT")
-        print(f"       length={len(sql)}  cte_tags={', '.join(tags) or 'none'}")
-        if missing:
-            print(f"       missing criterion tags: {', '.join(missing)}")
-        print(f"       first line: {next((line for line in sql.splitlines() if line.strip()), '')[:88]}")
+        self._stage("Writing cohort SQL",
+                    f"{len(result.output['sql'])} chars | model {_meta(result).get('model_version', '')} | prompt {str(_meta(result).get('prompt_hash', ''))[:12]}")
 
-    def _show_verify(self, event) -> None:
-        verdicts = event["verdicts"]
-        self._head(self.step, "VERIFY  V0 / V1 / V2", "deterministic checks on the drafted SQL")
-        for name, verdict in verdicts.items():
-            fails = [f for f in verdict.findings if f.status == "fail"]
-            warns = [f for f in verdict.findings if f.status == "warn"]
-            print(f"       {name:2} {verdict.status.upper():4}  "
-                  f"assertions={len(verdict.findings):2}  fail={len(fails)}  warn={len(warns)}")
-            for finding in fails:
-                print(f"            {finding.code}  {finding.assertion}")
+    def _show_verify(self, event: dict) -> None:
+        if not self.verbose:
+            return
+        print("       verification pass")
+        for target, verdict in event["verdicts"].items():
+            print(f"       {target} {verdict.status}")
+            for finding in verdict.findings:
+                print(f"         {finding.assertion:<24}{finding.status:<6}{finding.code}")
 
-    def _show_round(self, event) -> None:
+    def _show_round(self, event: dict) -> None:
         item = event["round"]
-        patches = item.get("patches") or []
-        self._head(self.step, f"L1  Repair round {item.get('round')}",
-                   "rule table selects patches; the model rewrites the SQL")
-        print("       before: " + ", ".join(f"{k}={v}" for k, v in (item.get("before") or {}).items()))
-        for patch in patches:
-            rule = str(patch.get("rule", ""))
-            guidance = PATCH_GUIDANCE.get(rule, "Apply the verifier-guided repair.")
-            print(f"       {rule:3} {patch.get('code'):24} {guidance}")
-        print("       after:  " + ", ".join(f"{k}={v}" for k, v in (item.get("after") or {}).items()))
+        if not self.verbose:
+            return
+        patches = ", ".join(p["rule"] for p in item.get("patches", []))
+        print(f"       round {item['round']}: {patches}")
 
-    def _show_t5(self, event) -> None:
+    def _show_checked(self, event: dict) -> None:
+        counts = event["counts"]
+        rounds = event.get("rounds") or []
+        self._repair_rounds = len([item for item in rounds if "patches" in item])
+        self._stage("Verification and repair",
+                    f"{_counts_text(counts)} | {self._repair_rounds} repair round(s)")
+
+    def _show_t5(self, event: dict) -> None:
         result = event["result"]
         covariates = result.output.get("covariates") or []
-        self._head(self.step, "T5  Extract analysis covariates", "model call; shape-checked")
-        print(f"       covariates: {', '.join(covariates)}")
+        self._stage("Drafting the analysis plan",
+                    f"{len(covariates)} covariates | model {_meta(result).get('model_version', '')} | prompt {str(_meta(result).get('prompt_hash', ''))[:12]}")
 
-    def _show_final(self, event) -> None:
-        counts = event["counts"]
-        self._head(self.step, "FINAL  Re-run all verifiers", "the last SQL against the same extract")
-        print(f"       pass={counts.get('pass', 0)}  fail={counts.get('fail', 0)}  "
-              f"warn={counts.get('warn', 0)}  skip={counts.get('skip', 0)}")
-        if counts.get("fail"):
-            print("       the run is saved with failures; it is not presented as validated.")
-        else:
-            print("       all assertions pass; the delivery bundle is ready.")
+    def _show_final(self, event: dict) -> None:
+        self._stage("Final verification", _counts_text(event["counts"]))
 
-    def _show_saved(self, event) -> None:
-        path = event["path"]
-        size = Path(path).stat().st_size if Path(path).exists() else 0
-        self._head(self.step, "EPISODE  Save the full run record", "one JSON file, every artifact")
-        print(f"       path={path}  bytes={size}")
+    def _show_saved(self, event: dict) -> None:
+        path = Path(event["path"])
+        size = path.stat().st_size if path.exists() else 0
+        self._stage("Saving the run record", f"{path.name} | {size:,} bytes")
 
-    # ------------------------------------------------------------ delivery
-    def _write_delivery(self, episode, option: StudyOption, protocol: dict) -> dict:
-        run_dir = Path(self.delivery_root) / episode.id
-        run_dir.mkdir(parents=True, exist_ok=True)
-        final_protocol = episode.results.get("T2_repair", episode.results["T2"])["output"]
-        final_sql = ""
-        for key in ("T4_round2", "T4_round1", "T4"):
-            if key in episode.results:
-                final_sql = episode.results[key]["output"].get("sql", "")
-                break
-        covariates = episode.results.get("T5", {}).get("output", {}).get("covariates", [])
+    # --------------------------------------------------------------- delivery
+    def _write_delivery(self, episode, protocol: dict) -> dict:
+        episode_path = Path(episode.report["episode_path"])
+        out = Path(self.delivery_root) / episode.id
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir(parents=True, exist_ok=True)
+        round_no = len(episode.l1_rounds)
+        sql_payload = episode.results.get(f"T4_round{round_no}") or episode.results.get("T4") or {}
+        sql = (sql_payload.get("output") or {}).get("sql") or ""
+        covariates = episode.results.get("T5", {}).get("output", {}).get("covariates") or []
         counts = episode.report.get("assertion_counts", {})
-        verdicts = episode.verdicts or {}
-
-        files = {
-            "protocol.json": json.dumps(final_protocol, ensure_ascii=False, indent=2),
-            "cohort.sql": final_sql.rstrip() + "\n",
-            "analysis_plan.json": json.dumps({
-                "question": option.question,
-                "design": option.design,
-                "outcomes": option.outcomes,
-                "covariates": covariates,
-                "followup_months": 24,
-                "dataset": "seer_medicare_breast_demo",
-                "note": "Synthetic extract; not patient data.",
-            }, ensure_ascii=False, indent=2),
-            "verification.json": json.dumps({
-                "status": {name: verdict.get("status") for name, verdict in verdicts.items()},
-                "assertion_counts": counts,
-                "verdicts": verdicts,
-                "repairs": episode.report.get("repairs", 0),
-                "episode": episode.report.get("episode_path", ""),
-            }, ensure_ascii=False, indent=2),
+        final_protocol = (episode.results.get("T2_repair") or {}).get("output") or episode.results["T2"]["output"]
+        paths = {
+            "brief": out / "study_brief.md",
+            "protocol": out / "protocol.json",
+            "sql": out / "cohort.sql",
+            "plan": out / "analysis_plan.json",
+            "verification": out / "verification.json",
         }
-        for name, text in files.items():
-            (run_dir / name).write_text(text, encoding="utf-8")
+        paths["protocol"].write_text(json.dumps(final_protocol, indent=2, ensure_ascii=False), encoding="utf-8")
+        paths["sql"].write_text(sql, encoding="utf-8")
+        plan = {
+            "question": self.design["question"],
+            "design": self.design["design"],
+            "outcomes": self.design["outcomes"],
+            "covariates": covariates,
+            "followup_months": 24,
+            "dataset": "synthetic seer_base extract (200 rows)",
+            "references": self.design["references"],
+            "note": "Synthetic data for pipeline validation only.",
+        }
+        paths["plan"].write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
+        status = "fail" if counts.get("fail") else ("warn" if counts.get("warn") else "pass")
+        verification = {
+            "status": status,
+            "assertion_counts": counts,
+            "verdicts": {key: value for key, value in episode.verdicts.items()},
+            "repairs": len(episode.l1_rounds),
+            "repair_rounds": episode.l1_rounds,
+            "episode": str(episode_path),
+        }
+        paths["verification"].write_text(json.dumps(verification, indent=2, ensure_ascii=False), encoding="utf-8")
+        paths["brief"].write_text(
+            self._brief(episode, final_protocol, sql, covariates, counts, episode_path),
+            encoding="utf-8",
+        )
+        return {key: str(value) for key, value in paths.items()}
 
-        brief = self._brief(episode, option, final_protocol, final_sql, covariates, counts)
-        (run_dir / "study_brief.md").write_text(brief, encoding="utf-8")
-        return {"run_dir": str(run_dir), "files": sorted(files) + ["study_brief.md"]}
-
-    def _brief(self, episode, option: StudyOption, protocol: dict, sql: str,
-               covariates: list, counts: dict) -> str:
+    def _brief(self, episode, protocol: dict, sql: str, covariates: list,
+               counts: dict, episode_path: Path) -> str:
+        selected = [f"{arm['id']} / {arm['name']} ({arm['nct_id']})" for arm in self.selected]
         lines = [
-            "# Harness study delivery",
+            "Harness study delivery",
+            "=" * 21,
             "",
-            "## Request",
+            f"Disease: {self.task.disease}",
+            f"Question: {self.design['question']}",
+            f"Design: {self.design['design']}",
             "",
-            f"- Disease: {episode.task.get('disease', '')}",
-            f"- Selected option: {option.title}: {option.subtitle}",
-            f"- Question: {option.question}",
-            f"- Design: {option.design}",
-            "",
-            "## Cohort definition",
-            "",
+            "Reference trials",
         ]
-        for criterion in episode.task.get("criteria", []):
-            lines.append(f"- {criterion.get('id')}: {criterion.get('text')}")
+        lines += [f"- {ref['nct_id']}  arms {', '.join(ref['arm_ids'])}" for ref in self.design["references"]]
+        lines += ["", "Selected arms"]
+        lines += [f"- {item}" for item in selected]
         lines += [
             "",
-            "## Verification",
+            "Cohort",
+            f"- Women aged {self.design['age_floor']}+, invasive breast cancer.",
+            f"- Expected eligible rows: {self.design['expected']}.",
+            f"- 7 criteria: {', '.join(c['id'] for c in self.task.criteria)}.",
             "",
-            f"- Assertions: {counts.get('pass', 0)} pass, {counts.get('fail', 0)} fail, "
-            f"{counts.get('warn', 0)} warn, {counts.get('skip', 0)} skip",
-            f"- Repair rounds: {episode.report.get('repairs', 0)}",
-            f"- Backend: {episode.report.get('backend', '')}",
+            "Verification",
+            f"- Assertions: {counts.get('pass', 0)} pass / {counts.get('fail', 0)} fail / "
+            f"{counts.get('warn', 0)} warn / {counts.get('skip', 0)} skip.",
+            f"- Bounded repair rounds: {len(episode.l1_rounds)}.",
+            "- Layers: V0 structure, V1 codes, V2 execution.",
             "",
-            "## Analysis plan",
+            "Analysis plan",
+            f"- Covariates: {', '.join(str(c) for c in covariates)}.",
+            "- Follow-up: 24 months.",
             "",
-            f"- Covariates: {', '.join(covariates)}",
-            "- Follow-up: 24 months",
-            "",
-            "## Cohort SQL",
-            "",
+            "Cohort SQL",
             "~~~sql",
             sql.rstrip(),
             "~~~",
             "",
-            "## Run record",
-            "",
-            f"- Episode: {episode.report.get('episode_path', '')}",
+            "Run record",
+            f"- Episode: {episode_path}",
             "- Replay: python -m harness trace --episode EPISODE.json",
-            "",
-            "This bundle is a demonstration artifact. The extract is synthetic; the",
-            "verification checks establish internal consistency, not clinical validity.",
+            "- The extract is synthetic; this is not a clinical result.",
             "",
         ]
         return "\n".join(lines)
 
-    def _print_delivery(self, episode, paths: dict) -> None:
+    def _print_delivery(self, paths: dict) -> None:
+        counts = self.episode.report.get("assertion_counts", {})
         print()
-        print(RULE)
+        print(THIN)
         print("  DELIVERED")
-        print(RULE)
-        print(f"  Study brief     {Path(paths['run_dir']) / 'study_brief.md'}")
-        for name in ("protocol.json", "cohort.sql", "analysis_plan.json", "verification.json"):
-            print(f"  {name:15} {Path(paths['run_dir']) / name}")
-        print(f"  Run record      {episode.report.get('episode_path', '')}")
+        print(THIN)
+        folder = Path(paths["brief"]).parent
+        try:
+            folder = folder.relative_to(ROOT)
+        except ValueError:
+            pass
+        self._paragraph("Folder", str(folder))
+        for label, key in (
+            ("Study brief", "brief"),
+            ("Protocol", "protocol"),
+            ("Cohort SQL", "sql"),
+            ("Plan", "plan"),
+            ("Verification", "verification"),
+        ):
+            print(f"      {label:<13}  {Path(paths[key]).name}")
         print()
-        counts = episode.report.get("assertion_counts", {})
-        print(f"  Verification    {counts.get('pass', 0)} pass / "
-              f"{counts.get('fail', 0)} fail / {counts.get('warn', 0)} warn / "
-              f"{counts.get('skip', 0)} skip")
-        print(f"  Repair rounds   {episode.report.get('repairs', 0)}")
-        print()
-        print("  Inspect the run:")
-        print(f"    python -m harness trace --episode {episode.report.get('episode_path', '')}")
-        print(RULE)
+        self._paragraph("Verification", _counts_text(counts))
+        record = self.episode.report.get("episode_path", "")
+        try:
+            record = str(Path(record).relative_to(ROOT))
+        except ValueError:
+            pass
+        self._paragraph("Run record", record)
+        print(THIN)
 
 
-def run(config: dict = None, out_dir: str = ".tmp/out",
-        delivery_root: str = ".tmp/deliveries",
-        backend_name: str = "scripted", ask=None) -> int:
-    return Studio(config, out_dir, delivery_root, backend_name, ask).run()
+def run(config: dict, out_dir: str, delivery_root: str,
+        backend_name: str = "scripted", verbose: bool = False,
+        ask=None) -> int:
+    return Studio(config, out_dir, delivery_root, backend_name, verbose, ask).run()

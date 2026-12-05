@@ -14,10 +14,18 @@ class ProtocolGenerator(Tool):
         task = payload.get("task") or {}
         criteria = payload.get("criteria") or task.get("criteria") or []
         criteria_text = "\n".join(f"* {c.get('text', '')}" for c in criteria) or "(none provided)"
+        references = task.get("references") or []
+        reference_lines = []
+        for ref in references:
+            reference_lines.append(
+                f"- {ref.get('nct_id', '')}: {ref.get('title', '')} | "
+                f"question: {ref.get('question', '')} | "
+                f"selected arms: {', '.join(ref.get('arm_ids') or [])}")
         prompt = render(
             load_prompt("t2_protocol.txt"),
             DISEASE=task.get("disease", ""),
             TREATMENTS=", ".join(task.get("treatments") or []),
+            REFERENCES="\n".join(reference_lines) or "(none; design from the request)",
             CRITERIA=criteria_text,
         )
         result = self._generate(prompt, ctx, payload.get("repair"))

@@ -4,7 +4,14 @@
     "base_url": "http://127.0.0.1:8000/v1",
     "model": "local-model",
     "api_key_env": "HARNESS_API_KEY",
-    "timeout_s": 120
+    "timeout_s": 120,
+    "models": {},
+    "base_urls": {}
+  },
+  "search": {
+    "endpoint": "",
+    "timeout_s": 30,
+    "api_key_env": "TTE_API_KEY"
   },
   "tte": {
     "base_url": "https://tteagent.com/api",

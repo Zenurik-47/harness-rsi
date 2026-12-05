@@ -51,9 +51,24 @@ def cmd_trace(args) -> int:
 def cmd_run(args) -> int:
     from .studio import run
     config = _load_config(args.config)
+    http_cfg = config.setdefault("http", {})
+    if args.base_url:
+        http_cfg["base_url"] = args.base_url
+    if args.model:
+        http_cfg["model"] = args.model
+    if args.t4_base_url:
+        http_cfg.setdefault("base_urls", {})["T4"] = args.t4_base_url
+    if args.t4_model:
+        http_cfg.setdefault("models", {})["T4"] = args.t4_model
+    if args.api_key_env:
+        http_cfg["api_key_env"] = args.api_key_env
+    if args.timeout:
+        http_cfg["timeout_s"] = args.timeout
+    if args.search_endpoint:
+        config.setdefault("search", {})["endpoint"] = args.search_endpoint
     out_dir = args.out or str(ROOT / ".tmp" / "out")
     delivery_root = args.deliveries or str(ROOT / ".tmp" / "deliveries")
-    return run(config, out_dir, delivery_root, args.backend)
+    return run(config, out_dir, delivery_root, args.backend, verbose=args.verbose)
 
 
 def cmd_dict(args) -> int:
@@ -137,6 +152,14 @@ def main(argv=None) -> int:
     p_run.add_argument("--deliveries", default=None)
     p_run.add_argument("--config", default=None)
     p_run.add_argument("--backend", choices=["scripted", "http"], default="scripted")
+    p_run.add_argument("--base-url", default=None, help="OpenAI-compatible base URL for T2/T5")
+    p_run.add_argument("--model", default=None, help="model id for T2/T5")
+    p_run.add_argument("--t4-base-url", default=None, help="separate base URL for the code model")
+    p_run.add_argument("--t4-model", default=None, help="separate model id for T4")
+    p_run.add_argument("--api-key-env", default=None, help="environment variable holding the API key")
+    p_run.add_argument("--timeout", type=int, default=None, help="per-call timeout in seconds")
+    p_run.add_argument("--search-endpoint", default=None, help="POST endpoint for T1 retrieval")
+    p_run.add_argument("--verbose", action="store_true", help="show verification findings and repair rules")
     p_run.set_defaults(func=cmd_run)
 
     p_dict = sub.add_parser("dict", help="dictionary ingestion")

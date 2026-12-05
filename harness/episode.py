@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from dataclasses import dataclass, field
 
 
@@ -62,4 +63,6 @@ class Episode:
 
 def new_episode(scenario: str) -> Episode:
     stamp = time.strftime("%Y%m%dT%H%M%S")
-    return Episode(id=f"ep_{scenario}_{stamp}", scenario=scenario, started_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    suffix = uuid.uuid4().hex[:4]
+    return Episode(id=f"ep_{scenario}_{stamp}_{suffix}", scenario=scenario,
+                   started_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
