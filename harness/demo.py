@@ -44,17 +44,22 @@ def sequences_for(scenario: str) -> dict:
     raise ValueError(f"unknown scenario {scenario}")
 
 
-def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",
-                 backend_name: str = "scripted", on_step=None) -> object:
+def run_task(task: TaskSpec, sequences: dict, config: dict = None,
+             out_dir: str = ".tmp/out", backend_name: str = "scripted",
+             on_step=None, dictionary=None, data_dict: dict = None,
+             scenario: str = None) -> object:
+    """Run one controller episode for an arbitrary task and backend queue."""
     config = config or {}
-    dictionary_path = config.get("dict", {}).get("path", str(ROOT / "knowledge" / "seer_vars.json"))
-    dictionary = load_dictionary(dictionary_path)
-    data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
-    task = TaskSpec.from_dict(json.loads(_fixture("task_s1.json")))
+    if dictionary is None:
+        dictionary_path = config.get("dict", {}).get(
+            "path", str(ROOT / "knowledge" / "seer_vars.json"))
+        dictionary = load_dictionary(dictionary_path)
+    if data_dict is None:
+        data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
     memory = Memory()
 
     if backend_name == "scripted":
-        backend = ScriptedBackend(sequences_for(scenario))
+        backend = ScriptedBackend(sequences)
     else:
         from .backends.http import HttpBackend
         http_cfg = config.get("http", {})
@@ -77,4 +82,11 @@ def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",
         max_patches=int(vers.get("max_patches", 3)),
         backend_name=backend_name, on_step=on_step,
     )
-    return controller.run(task, scenario)
+    return controller.run(task, scenario or task.scenario)
+
+
+def run_scenario(scenario: str, config: dict = None, out_dir: str = ".tmp/out",
+                 backend_name: str = "scripted", on_step=None) -> object:
+    task = TaskSpec.from_dict(json.loads(_fixture("task_s1.json")))
+    return run_task(task, sequences_for(scenario), config, out_dir, backend_name,
+                    on_step=on_step, scenario=scenario)

@@ -1,6 +1,6 @@
 # Harness（演示版 v0.5）
 
-TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确定性断言、L1 修复闭环、四层记忆、三幕可复现 demo。
+TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确定性断言、L1 修复闭环、四层记忆、三幕可复现 demo，以及一个交互式研究工作台。
 
 - 仓库：https://github.com/Zenurik-47/harness-rsi
 - 设计文档（仓库外）：`E:/Documents/RSI/方案文档/Harness落地实施方案_V0-V2.md`
@@ -18,16 +18,28 @@ TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确�
 
 ```bash
 cd E:/Documents/RSI/codes/harness-rsi
-python -m harness walk --scenario S2      # 交互式逐步演示：每步暂停，Enter 继续，d 详情，p 提示词
+python -m harness run                     # 交互式工作台：疾病 -> 字典 -> 3 个研究选项 -> 验证后的交付
 python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
-python -m tests.run_tests                 # 34 项单元/集成测试
+python -m tests.run_tests                 # 35 项单元/集成测试
 ```
 
-现场讲解用 `python -m harness walk --scenario S2`：T1、T2、V0 门、T3、合成队列、T4、三层验证、每轮 L1、T5、终验、落盘都会停住；`s` 可在验证失败时跳过修复，直接看失败版终验。
+现场讲解用 `python -m harness run`：先输入疾病（如 breast cancer），字典直接回车用内置 SEER-Medicare，再从 3 个研究选项中选一个；工作台会打印每一步工具调用、验证结果和修复轮次，最后把交付写到 `.tmp/deliveries/EPISODE_ID/`。
 
 单幕：`python -m harness demo --scenario S2`。每次运行把 episode 写到 `.tmp/out/ep_<场景>_<时间>.json`，可用
 `python -m harness verify --episode .tmp/out/ep_S2_xxx.json` 重新渲染，或用
 `python -m harness trace --episode .tmp/out/ep_S2_xxx.json --step t4` 按环节追踪。
+
+## 交互式工作台
+
+`python -m harness run` 是主入口，不是固定队列回放：
+
+1. 输入疾病；字典可回车用内置 `knowledge/seer_vars.json`，也可给 JSON/CSV/TSV/PDF 路径。
+2. 工作台打印 3 个研究选项（A 推荐、B 治疗时机、C 老年亚组），每个都有问题、设计、终点和推荐理由。
+3. 选中后先显示锁定的任务与五步计划；回车执行，`q` 取消且不写交付。
+4. 执行时逐条打印 T1–T5、V0/V1/V2、L1 每轮修复；A 注入 3 个 SQL 缺陷走 2 轮修复，C 缺协议字段走 T2 重跑，B 一次通过。
+5. 交付目录含 `study_brief.md`、`protocol.json`、`cohort.sql`、`analysis_plan.json`、`verification.json`；完整运行记录仍是一个 episode JSON。
+
+界面文案全英文；疾病名和字典路径是自由输入，演示语料固定为乳腺癌切分。
 
 ## 三幕演示看什么
 
@@ -43,7 +55,7 @@ python -m tests.run_tests                 # 34 项单元/集成测试
 
 ```text
 harness/
-  cli.py demo.py report.py episode.py contracts.py dataset.py memory.py
+  cli.py demo.py studio.py report.py episode.py contracts.py dataset.py memory.py
   layers/{task_spec,planner,controller,reflector}.py   七层中的 ①②③⑥
   tools/{base,t1_search,t2_protocol,t3_codes,t4_sql,t5_covariates}.py
   verifier/{v0,v1,v2}.py                              16 条断言
@@ -102,9 +114,9 @@ python -m harness dict review
 
 ## 测试与验收
 
-`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、walk 逐屏与跳过修复、episode 落盘回读。
+`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序、scripted 序列、HTTP 无 key 报错、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台选 A/选 C/取消/外部字典、episode 落盘回读。
 
-当前实测：34/34 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
+当前实测：35/35 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
 
 ## 已知限制
 

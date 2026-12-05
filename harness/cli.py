@@ -48,11 +48,12 @@ def cmd_trace(args) -> int:
     return 0
 
 
-def cmd_walk(args) -> int:
-    from .walk import run
+def cmd_run(args) -> int:
+    from .studio import run
     config = _load_config(args.config)
     out_dir = args.out or str(ROOT / ".tmp" / "out")
-    return run(args.scenario, out_dir, args.backend, config)
+    delivery_root = args.deliveries or str(ROOT / ".tmp" / "deliveries")
+    return run(config, out_dir, delivery_root, args.backend)
 
 
 def cmd_dict(args) -> int:
@@ -131,12 +132,12 @@ def main(argv=None) -> int:
                          help="task|t1|t2|gate|t3|data|t4|verify|l1|t5|final|trace|map")
     p_trace.set_defaults(func=cmd_trace)
 
-    p_walk = sub.add_parser("walk", help="interactive case walkthrough; stops at every step")
-    p_walk.add_argument("--scenario", choices=["S1", "S2", "S3"], default="S2")
-    p_walk.add_argument("--out", default=None)
-    p_walk.add_argument("--config", default=None)
-    p_walk.add_argument("--backend", choices=["scripted", "http"], default="scripted")
-    p_walk.set_defaults(func=cmd_walk)
+    p_run = sub.add_parser("run", help="interactive study workspace")
+    p_run.add_argument("--out", default=None)
+    p_run.add_argument("--deliveries", default=None)
+    p_run.add_argument("--config", default=None)
+    p_run.add_argument("--backend", choices=["scripted", "http"], default="scripted")
+    p_run.set_defaults(func=cmd_run)
 
     p_dict = sub.add_parser("dict", help="dictionary ingestion")
     p_dict.add_argument("action", choices=["ingest", "review"])
