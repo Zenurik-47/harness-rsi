@@ -47,12 +47,25 @@ class ProtocolGenerator(Tool):
                 output = json.loads(text)
             except json.JSONDecodeError:
                 start, end = text.find("{"), text.rfind("}")
-                if start < 0 or end <= start:
+                if start < 0:
                     raise ToolError("T2.NOT_JSON", "output is not JSON")
-                try:
-                    output = json.loads(text[start:end + 1])
-                except json.JSONDecodeError as exc:
-                    raise ToolError("T2.NOT_JSON", f"output is not JSON: {exc}") from exc
+                candidates = []
+                tail = text[start:].rstrip()
+                if not tail.endswith("}"):
+                    candidates.append(tail.rstrip(",") + "\n}")
+                if end > start:
+                    candidates.append(text[start:end + 1])
+                parsed = None
+                last_exc = None
+                for cand in candidates:
+                    try:
+                        parsed = json.loads(cand)
+                        break
+                    except json.JSONDecodeError as exc:
+                        last_exc = exc
+                if parsed is None:
+                    raise ToolError("T2.NOT_JSON", f"output is not JSON: {last_exc}") from last_exc
+                output = parsed
         if not isinstance(output, dict):
             raise ToolError("T2.BAD_SHAPE", "protocol output must be a JSON object")
         if output.get("eligibility") and not isinstance(output["eligibility"], str):
