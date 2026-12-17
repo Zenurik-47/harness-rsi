@@ -1,0 +1,45 @@
+{
+  "backend": "http",
+  "http": {
+    "base_url": "http://127.0.0.1:8000/v1",
+    "model": "t2-dpo",
+    "api_key_env": "MATPOOL_VLLM_KEY",
+    "timeout_s": 180,
+    "models": {
+      "SYNTH": "deepseek-chat",
+      "T2": "t2-dpo",
+      "T4": "deepseek-chat",
+      "T5": "t5-dpo"
+    },
+    "base_urls": {
+      "SYNTH": "https://api.deepseek.com/v1",
+      "T2": "http://127.0.0.1:8000/v1",
+      "T4": "https://api.deepseek.com/v1",
+      "T5": "http://127.0.0.1:8000/v1"
+    },
+    "api_key_envs": {
+      "SYNTH": "HARNESS_API_KEY",
+      "T2": "MATPOOL_VLLM_KEY",
+      "T4": "HARNESS_API_KEY",
+      "T5": "MATPOOL_VLLM_KEY"
+    }
+  },
+  "search": {
+    "endpoint": "",
+    "timeout_s": 30,
+    "api_key_env": "TTE_API_KEY"
+  },
+  "tte": {
+    "base_url": "https://tteagent.com",
+    "timeout_s": 120,
+    "api_key_env": "TTE_API_KEY"
+  },
+  "dict": {
+    "path": "knowledge/seer_vars.json",
+    "budget_tokens": 1500
+  },
+  "verifier": {
+    "max_l1_rounds": 3,
+    "max_patches": 3
+  }
+}
