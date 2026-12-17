@@ -60,7 +60,8 @@ def build_backend(config: dict = None, backend_name: str = "scripted",
                            http_cfg.get("api_key_env", "HARNESS_API_KEY"),
                            int(http_cfg.get("timeout_s", 120)),
                            models=http_cfg.get("models") or {},
-                           base_urls=http_cfg.get("base_urls") or {})
+                           base_urls=http_cfg.get("base_urls") or {},
+                           api_key_envs=http_cfg.get("api_key_envs") or {})
     if backend_name == "tte":
         from .backends.tte import TTEBackend
         tte_cfg = config.get("tte", {})
@@ -79,6 +80,11 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
     if dictionary is None:
         dictionary_path = config.get("dict", {}).get(
             "path", str(ROOT / "knowledge" / "seer_vars.json"))
+        target = Path(dictionary_path)
+        if not target.is_absolute() and not target.exists():
+            candidate = ROOT / target
+            if candidate.exists():
+                dictionary_path = str(candidate)
         dictionary = load_dictionary(dictionary_path)
     if data_dict is None:
         data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))

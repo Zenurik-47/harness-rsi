@@ -16,6 +16,33 @@ def _load_config(path: str) -> dict:
     return json.loads(target.read_text(encoding="utf-8"))
 
 
+def _apply_http_args(args, config: dict) -> None:
+    http_cfg = config.setdefault("http", {})
+    if getattr(args, "base_url", None):
+        http_cfg["base_url"] = args.base_url
+    if getattr(args, "model", None):
+        http_cfg["model"] = args.model
+    base_urls = http_cfg.setdefault("base_urls", {})
+    models = http_cfg.setdefault("models", {})
+    if getattr(args, "t4_base_url", None):
+        base_urls["T4"] = args.t4_base_url
+    if getattr(args, "t4_model", None):
+        models["T4"] = args.t4_model
+    if getattr(args, "t5_base_url", None):
+        base_urls["T5"] = args.t5_base_url
+    if getattr(args, "t5_model", None):
+        models["T5"] = args.t5_model
+    if getattr(args, "api_key_env", None):
+        http_cfg["api_key_env"] = args.api_key_env
+    api_key_envs = http_cfg.setdefault("api_key_envs", {})
+    if getattr(args, "t4_api_key_env", None):
+        api_key_envs["T4"] = args.t4_api_key_env
+    if getattr(args, "t5_api_key_env", None):
+        api_key_envs["T5"] = args.t5_api_key_env
+    if getattr(args, "timeout", None):
+        http_cfg["timeout_s"] = args.timeout
+
+
 def cmd_demo(args) -> int:
     from .demo import run_scenario
     from .report import render
@@ -51,19 +78,7 @@ def cmd_trace(args) -> int:
 def cmd_run(args) -> int:
     from .studio import run
     config = _load_config(args.config)
-    http_cfg = config.setdefault("http", {})
-    if args.base_url:
-        http_cfg["base_url"] = args.base_url
-    if args.model:
-        http_cfg["model"] = args.model
-    if args.t4_base_url:
-        http_cfg.setdefault("base_urls", {})["T4"] = args.t4_base_url
-    if args.t4_model:
-        http_cfg.setdefault("models", {})["T4"] = args.t4_model
-    if args.api_key_env:
-        http_cfg["api_key_env"] = args.api_key_env
-    if args.timeout:
-        http_cfg["timeout_s"] = args.timeout
+    _apply_http_args(args, config)
     if args.search_endpoint:
         config.setdefault("search", {})["endpoint"] = args.search_endpoint
     tte_cfg = config.setdefault("tte", {})
@@ -74,6 +89,25 @@ def cmd_run(args) -> int:
     out_dir = args.out or str(ROOT / ".tmp" / "out")
     delivery_root = args.deliveries or str(ROOT / ".tmp" / "deliveries")
     return run(config, out_dir, delivery_root, args.backend, verbose=args.verbose)
+
+
+def cmd_compare(args) -> int:
+    from .compare import render_comparison, run_compare
+    config = _load_config(args.config)
+    _apply_http_args(args, config)
+    if args.search_endpoint:
+        config.setdefault("search", {})["endpoint"] = args.search_endpoint
+    if getattr(args, "tte_base_url", None):
+        config.setdefault("tte", {})["base_url"] = args.tte_base_url
+    if getattr(args, "tte_timeout", None):
+        config.setdefault("tte", {})["timeout_s"] = args.tte_timeout
+    out_dir = args.out or str(ROOT / ".tmp" / "out")
+    baseline, harness = run_compare(config, out_dir, args.backend, args.task)
+    print(render_comparison(baseline, harness))
+    if baseline.report.get("error") or harness.report.get("error"):
+        return 2
+    counts = harness.report.get("assertion_counts", {})
+    return 0 if int(counts.get("fail", 0)) == 0 else 1
 
 
 def cmd_dict(args) -> int:
@@ -167,15 +201,39 @@ def main(argv=None) -> int:
     p_run.add_argument("--backend", choices=["scripted", "http", "tte"], default="scripted")
     p_run.add_argument("--base-url", default=None, help="OpenAI-compatible base URL for T2/T5")
     p_run.add_argument("--model", default=None, help="model id for T2/T5")
+    p_run.add_argument("--t5-base-url", default=None, help="separate base URL for the covariates model")
+    p_run.add_argument("--t5-model", default=None, help="separate model id for T5")
     p_run.add_argument("--t4-base-url", default=None, help="separate base URL for the code model")
     p_run.add_argument("--t4-model", default=None, help="separate model id for T4")
     p_run.add_argument("--api-key-env", default=None, help="environment variable holding the API key")
+    p_run.add_argument("--t4-api-key-env", default=None, help="environment variable holding the T4 API key")
+    p_run.add_argument("--t5-api-key-env", default=None, help="environment variable holding the T5 API key")
     p_run.add_argument("--timeout", type=int, default=None, help="per-call timeout in seconds")
     p_run.add_argument("--search-endpoint", default=None, help="POST endpoint for T1 retrieval")
     p_run.add_argument("--tte-base-url", default=None, help="native TTE service base URL (default https://tteagent.com)")
     p_run.add_argument("--tte-timeout", type=int, default=None, help="per-call timeout for native TTE endpoints")
     p_run.add_argument("--verbose", action="store_true", help="show verification findings and repair rules")
     p_run.set_defaults(func=cmd_run)
+
+    p_compare = sub.add_parser("compare", help="same-case A/B comparison: baseline B0 vs harness H1")
+    p_compare.add_argument("--out", default=None)
+    p_compare.add_argument("--config", default=None)
+    p_compare.add_argument("--task", default=None, help="task JSON path (default fixtures/task_s1.json)")
+    p_compare.add_argument("--backend", choices=["scripted", "http", "tte"], default="scripted")
+    p_compare.add_argument("--base-url", default=None, help="OpenAI-compatible base URL for T2/T5")
+    p_compare.add_argument("--model", default=None, help="model id for T2/T5")
+    p_compare.add_argument("--t4-base-url", default=None, help="separate base URL for the code model")
+    p_compare.add_argument("--t4-model", default=None, help="separate model id for T4")
+    p_compare.add_argument("--t5-base-url", default=None, help="separate base URL for the covariates model")
+    p_compare.add_argument("--t5-model", default=None, help="separate model id for T5")
+    p_compare.add_argument("--api-key-env", default=None, help="environment variable holding the API key")
+    p_compare.add_argument("--t4-api-key-env", default=None, help="environment variable holding the T4 API key")
+    p_compare.add_argument("--t5-api-key-env", default=None, help="environment variable holding the T5 API key")
+    p_compare.add_argument("--timeout", type=int, default=None, help="per-call timeout in seconds")
+    p_compare.add_argument("--search-endpoint", default=None, help="POST endpoint for T1 retrieval")
+    p_compare.add_argument("--tte-base-url", default=None, help="native TTE service base URL")
+    p_compare.add_argument("--tte-timeout", type=int, default=None, help="per-call timeout for TTE")
+    p_compare.set_defaults(func=cmd_compare)
 
     p_dict = sub.add_parser("dict", help="dictionary ingestion")
     p_dict.add_argument("action", choices=["ingest", "review"])

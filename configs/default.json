@@ -6,7 +6,8 @@
     "api_key_env": "HARNESS_API_KEY",
     "timeout_s": 120,
     "models": {},
-    "base_urls": {}
+    "base_urls": {},
+    "api_key_envs": {}
   },
   "search": {
     "endpoint": "",
