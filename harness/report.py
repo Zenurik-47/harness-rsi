@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .episode import Episode
+from .layers.controller import latest_result
 
 STATUS = {"pass": "PASS", "fail": "FAIL", "warn": "WARN", "skip": "SKIP"}
 
@@ -19,7 +20,7 @@ def render(episode: Episode) -> str:
     if t1:
         lines.append(f"T1  试验检索: {len(t1.get('trials', []))} 条  " +
                      ", ".join(t.get("nct_id", "") for t in t1.get("trials", [])))
-    t2 = results.get("T2", {})
+    t2 = latest_result(results, "T2")
     if t2:
         meta = t2.get("meta", {})
         protocol = t2.get("output", {}) or {}
@@ -29,15 +30,15 @@ def render(episode: Episode) -> str:
         repair = raw["report"].get("t2_repair", {})
         lines.append(f"T2  修复: {repair.get('fields_before')} -> {repair.get('fields_after')} 字段 "
                      f"({', '.join(repair.get('patches', []))})")
-    t3 = results.get("T3", {}).get("output", {})
+    t3 = latest_result(results, "T3").get("output", {})
     if t3:
         bundle = t3.get("bundle", {})
         lines.append(f"T3  变量包: {len(bundle.get('variables', []))} 变量 / "
                      f"{bundle.get('tokens_est')} token; 条件 {len(t3.get('criteria', []))} 条")
-    t4 = results.get("T4", {}).get("output", {})
+    t4 = latest_result(results, "T4").get("output", {})
     if t4:
         lines.append(f"T4  SQL: {len(t4.get('sql', ''))} 字符")
-    t5 = results.get("T5", {}).get("output", {})
+    t5 = latest_result(results, "T5").get("output", {})
     if t5:
         lines.append(f"T5  协变量: {', '.join(t5.get('covariates') or [])}")
 
@@ -72,7 +73,10 @@ def render(episode: Episode) -> str:
                 lines.append(f"  round {item['round']}: 早停（同码重复 {item['early_stop']}）")
                 continue
             codes = ", ".join(p["rule"] for p in item.get("patches", []))
-            lines.append(f"  round {item['round']}: {item.get('before')} --{codes}--> {item.get('after')}")
+            tag = (" [backtrack -> T2 -> T3 -> T4]"
+                   if item.get("target_tool") == "T2" else "")
+            lines.append(f"  round {item['round']}{tag}: {item.get('before')} "
+                         f"--{codes}--> {item.get('after')}")
             for patch in item.get("patches", []):
                 lines.append(f"       {patch['rule']} {patch['code']}: {patch['instruction']}")
 

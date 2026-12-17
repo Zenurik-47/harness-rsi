@@ -71,11 +71,11 @@ def build_backend(config: dict = None, backend_name: str = "scripted",
     raise ValueError(f"unknown backend {backend_name}")
 
 
-def run_task(task: TaskSpec, sequences: dict, config: dict = None,
-             out_dir: str = ".tmp/out", backend_name: str = "scripted",
-             on_step=None, dictionary=None, data_dict: dict = None,
-             scenario: str = None, t1_result=None) -> object:
-    """Run one controller episode for an arbitrary task and backend queue."""
+def build_controller(task: TaskSpec = None, sequences: dict = None,
+                     config: dict = None, out_dir: str = ".tmp/out",
+                     backend_name: str = "scripted", on_step=None,
+                     dictionary=None, data_dict: dict = None) -> Controller:
+    """Build the full controller/tool set once and share it with Studio."""
     config = config or {}
     if dictionary is None:
         dictionary_path = config.get("dict", {}).get(
@@ -88,7 +88,7 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
         dictionary = load_dictionary(dictionary_path)
     if data_dict is None:
         data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
-    memory = Memory()
+    memory = Memory(path=str(Path(out_dir) / "episodes_memory.jsonl"))
 
     backend = build_backend(config, backend_name, sequences)
 
@@ -107,11 +107,22 @@ def run_task(task: TaskSpec, sequences: dict, config: dict = None,
         "T4": SqlGenerator(backend),
         "T5": CovariateExtractor(backend),
     }
-    controller = Controller(
+    return Controller(
         tools, dictionary, data_dict, memory=memory, out_dir=out_dir,
         max_rounds=int(vers.get("max_l1_rounds", 3)),
         max_patches=int(vers.get("max_patches", 3)),
         backend_name=backend_name, on_step=on_step,
+    )
+
+
+def run_task(task: TaskSpec, sequences: dict, config: dict = None,
+             out_dir: str = ".tmp/out", backend_name: str = "scripted",
+             on_step=None, dictionary=None, data_dict: dict = None,
+             scenario: str = None, t1_result=None) -> object:
+    """Run one controller episode for an arbitrary task and backend queue."""
+    controller = build_controller(
+        task, sequences, config, out_dir, backend_name, on_step,
+        dictionary=dictionary, data_dict=data_dict,
     )
     return controller.run(task, scenario or task.scenario, t1_result=t1_result)
 

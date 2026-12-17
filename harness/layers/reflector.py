@@ -21,6 +21,7 @@ ORDER = ["PARSE.ELLIPSIS", "PARSE.PROSE", "PARSE.NO_CRITERION_TAG", "PARSE.SQL",
          "VAR.IN_T3", "CODE.VERSION_GUARD", "CODE.DOMAIN", "COVERAGE.CRITERIA",
          "SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "COHORT.NONEMPTY", "TIME.WINDOW",
          "FOLLOWUP.COVERAGE", "CRITERIA.CONSISTENT", "V2.SQL_ERROR"]
+T2_CODES = {"SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "FOLLOWUP.COVERAGE"}
 
 
 def build_patches(verdicts: dict, max_patches: int = 3) -> list:
@@ -39,11 +40,58 @@ def build_patches(verdicts: dict, max_patches: int = 3) -> list:
             patches.append({
                 "rule": rule,
                 "target": target,
+                "target_tool": "T2" if code in T2_CODES else "T4",
                 "assertion": finding.assertion,
                 "code": code,
                 "instruction": instruction,
                 "message": finding.message,
                 "fields": finding.where.get("fields") or [],
             })
-    patches.sort(key=lambda p: ORDER.index(p["code"]) if p["code"] in ORDER else 99)
+    # Reserve the bounded repair budget for upstream failures before SQL symptoms.
+    if any(p["code"] in T2_CODES for p in patches):
+        patches.sort(key=lambda p: (p["code"] not in T2_CODES, p["code"] != "COHORT.NONEMPTY"))
+    else:
+        patches.sort(key=lambda p: ORDER.index(p["code"]) if p["code"] in ORDER else 99)
     return patches[:max_patches]
+
+
+def _followup_instruction(data_dict: dict = None) -> str:
+    raw = (data_dict or {}).get("followup_months", 24)
+    try:
+        months = float(raw)
+    except (TypeError, ValueError):
+        months = 24.0
+    if months <= 0:
+        months = 24.0
+    months_label = int(months) if months.is_integer() else months
+    months_text = f"{months_label} months"
+    days = int(round(months * 30.44))
+    alternative = '（或 "2 years"）' if months == 24 else ""
+    return (
+        f"数据集最大随访 followup_months={months_text}（约 {days} 天，max follow-up）："
+        f"将 primary_outcomes[].timeFrame 与 secondary_outcomes[].timeFrame "
+        f"不得超过 {months_text}，只将超限时间窗缩短到 {months_text}{alternative}，保留较短的时间窗。"
+    )
+
+
+def enrich_t2_patches(patches: list, data_dict: dict = None,
+                      protocol: dict = None) -> list:
+    """Return a copy of patches tailored for T2 protocol repair."""
+    enriched = []
+    for patch in list(patches or []):
+        if not isinstance(patch, dict):
+            continue
+        item = dict(patch)
+        item["target_tool"] = "T2"
+        code = item.get("code")
+        if code == "FOLLOWUP.COVERAGE":
+            item["instruction"] = _followup_instruction(data_dict)
+        elif code == "COHORT.NONEMPTY":
+            item["instruction"] = (
+                "检查 eligibility 的 Inclusion/Exclusion polarity（极性）："
+                "把 exclusion items（例如 non-malignant behavior、unknown extent of disease）"
+                "移入 \"Exclusion Criteria:\" 段，并确保 \"Inclusion Criteria:\" "
+                "段只包含 positive inclusion criteria（正向纳入标准）。"
+            )
+        enriched.append(item)
+    return enriched

@@ -17,9 +17,10 @@ from pathlib import Path
 
 from .backends.base import BackendError
 from .contracts import TaskContext, ToolError
-from .demo import build_backend, run_task
+from .demo import build_backend, build_controller
+from .layers.controller import latest_result
 from .layers.task_spec import TaskSpec
-from .synthesis import (flatten_arms, parse_selection, synthesize,
+from .synthesis import (_outcomes_from_protocol, flatten_arms, parse_selection, synthesize,
                         synthesize_with_model)
 from .tools.t1_search import TrialSearch
 
@@ -177,6 +178,7 @@ class Studio:
         self.dictionary = None
         self.dictionary_label = ""
         self.episode = None
+        self.controller = None
         self.stage_no = 0
         self.step = 0
         self._last_tick = time.perf_counter()
@@ -270,13 +272,16 @@ class Studio:
         data_dict = self._load_data_dict()
         print("\n  Agent: running the study. Verification findings stay hidden unless")
         print("         you started with --verbose.\n")
-        episode = run_task(
+        controller = build_controller(
             self.task, sequences, self.config, self.out_dir,
             backend_name=self.backend_name, on_step=self._on_step,
             dictionary=self.dictionary, data_dict=data_dict,
-            scenario=self.task.scenario, t1_result=self._t1_event,
         )
+        episode = controller.run(
+            self.task, scenario=self.task.scenario, t1_result=self._t1_event)
+        self.controller = controller
         self.episode = episode
+        self._revision_loop(controller, episode)
         paths = self._write_delivery(episode, protocol)
         self._print_delivery(paths)
 
@@ -405,6 +410,34 @@ class Studio:
             return False
         return True
 
+    def _revision_loop(self, controller, episode) -> None:
+        prompt = "Revise with Agent? [Enter=deliver, type instruction to revise, q=cancel]: "
+        while True:
+            try:
+                raw = self.ask(prompt)
+            except AssertionError as exc:
+                # Legacy scripted drivers signal exhausted input this way.
+                if str(exc) != "unexpected prompt: " + prompt:
+                    raise
+                return
+            except (EOFError, StopIteration, IndexError):
+                return
+            instruction = (raw or "").strip()
+            if not instruction:
+                return
+            if instruction.lower() in ("q", "quit", "exit"):
+                raise StudioExit("cancelled by user")
+            try:
+                episode, record = controller.revise(episode, instruction)
+            except (ToolError, BackendError) as exc:
+                print(f"  Revision failed ({exc.code}). Previous version retained. "
+                      "Retry or press Enter to deliver.")
+                continue
+            self.episode = episode
+            counts = episode.report.get("assertion_counts", {})
+            print(f"  Revision {record.get('revision')} [{record.get('target_tool')}]: "
+                  f"{_counts_text(counts)}")
+
     # -------------------------------------------------------------- rendering
     def _on_step(self, event: dict):
         stage = event.get("stage")
@@ -461,10 +494,15 @@ class Studio:
 
     def _show_round(self, event: dict) -> None:
         item = event["round"]
+        if item.get("refused"):
+            print(f"  Repair stopped ({item['refused']}). Previous version retained.")
+            return
         if not self.verbose:
             return
         patches = ", ".join(p["rule"] for p in item.get("patches", []))
-        print(f"       round {item['round']}: {patches}")
+        target = item.get("target_tool", "T4")
+        label = "backtrack -> T2 -> T3 -> T4" if target == "T2" else target
+        print(f"       round {item['round']} [{label}]: {patches}")
 
     def _show_checked(self, event: dict) -> None:
         counts = event["counts"]
@@ -488,18 +526,21 @@ class Studio:
         self._stage("Saving the run record", f"{path.name} | {size:,} bytes")
 
     # --------------------------------------------------------------- delivery
-    def _write_delivery(self, episode, protocol: dict) -> dict:
+    def _write_delivery(self, episode, protocol: dict = None) -> dict:
         episode_path = Path(episode.report["episode_path"])
         out = Path(self.delivery_root) / episode.id
         if out.exists():
             shutil.rmtree(out)
         out.mkdir(parents=True, exist_ok=True)
-        round_no = len(episode.l1_rounds)
-        sql_payload = episode.results.get(f"T4_round{round_no}") or episode.results.get("T4") or {}
+        sql_payload = latest_result(episode.results, "T4")
         sql = (sql_payload.get("output") or {}).get("sql") or ""
-        covariates = episode.results.get("T5", {}).get("output", {}).get("covariates") or []
+        t5_output = latest_result(episode.results, "T5").get("output") or {}
+        covariates = t5_output.get("covariates") or []
         counts = episode.report.get("assertion_counts", {})
-        final_protocol = (episode.results.get("T2_repair") or {}).get("output") or episode.results["T2"]["output"]
+        t2_output = latest_result(episode.results, "T2").get("output")
+        if not isinstance(t2_output, dict):
+            t2_output = protocol or {}
+        final_protocol = t2_output
         paths = {
             "brief": out / "study_brief.md",
             "protocol": out / "protocol.json",
@@ -510,9 +551,9 @@ class Studio:
         paths["protocol"].write_text(json.dumps(final_protocol, indent=2, ensure_ascii=False), encoding="utf-8")
         paths["sql"].write_text(sql, encoding="utf-8")
         plan = {
-            "question": self.design["question"],
+            "question": final_protocol.get("question") or self.design["question"],
             "design": self.design["design"],
-            "outcomes": self.design["outcomes"],
+            "outcomes": _outcomes_from_protocol(final_protocol) or self.design["outcomes"],
             "covariates": covariates,
             "followup_months": 24,
             "dataset": "synthetic seer_base extract (200 rows)",
@@ -525,8 +566,9 @@ class Studio:
             "status": status,
             "assertion_counts": counts,
             "verdicts": {key: value for key, value in episode.verdicts.items()},
-            "repairs": len(episode.l1_rounds),
+            "repairs": episode.report.get("repairs", 0),
             "repair_rounds": episode.l1_rounds,
+            "human_revisions": episode.report.get("human_revisions", []),
             "episode": str(episode_path),
         }
         paths["verification"].write_text(json.dumps(verification, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -544,7 +586,7 @@ class Studio:
             "=" * 21,
             "",
             f"Disease: {self.task.disease}",
-            f"Question: {self.design['question']}",
+            f"Question: {protocol.get('question') or self.design['question']}",
             f"Design: {self.design['design']}",
             "",
             "Reference trials",
@@ -555,14 +597,13 @@ class Studio:
         lines += [
             "",
             "Cohort",
-            f"- Women aged {self.design['age_floor']}+, invasive breast cancer.",
-            f"- Expected eligible rows: {self.design['expected']}.",
-            f"- 7 criteria: {', '.join(c['id'] for c in self.task.criteria)}.",
+            protocol.get("eligibility", ""),
+            f"- Expected eligible rows: {episode.report['dataset']['expected']}.",
             "",
             "Verification",
             f"- Assertions: {counts.get('pass', 0)} pass / {counts.get('fail', 0)} fail / "
             f"{counts.get('warn', 0)} warn / {counts.get('skip', 0)} skip.",
-            f"- Bounded repair rounds: {len(episode.l1_rounds)}.",
+            f"- Bounded repair rounds: {episode.report.get('repairs', 0)}.",
             "- Layers: V0 structure, V1 codes, V2 execution.",
             "",
             "Analysis plan",
