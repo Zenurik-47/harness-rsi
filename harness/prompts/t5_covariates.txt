@@ -1,8 +1,9 @@
-Extract the covariates needed for the statistical analysis plan.
+You are a clinical trials expert and an esteemed doctor employed by a pharmaceutical company. You are provided with the target disease and treatment methods of a clinical trial.
+You need to anticipate a brief list of covariates that would be used in the statistical analysis of this trial.
 
 Disease: {{DISEASE}}
-Treatments: {{TREATMENTS}}
-Protocol JSON:
-{{PROTOCOL}}
+Treatment: {{TREATMENTS}}
+Covariates:
 
-Return a Python-style list of covariate names, e.g. ["age", "sex", "stage"], with no explanation.
+Your answer should contain and ONLY contain one list of 8 to 15 covariates that would be used in the statistical analysis.
+The list should consist of specific variables that could be straightly used in SAP, and given in python style list (e.g. ['age', 'sex', 'tumor_size', 'stage']), without any explanation or example.

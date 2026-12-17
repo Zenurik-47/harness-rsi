@@ -18,13 +18,18 @@ def _parse_list(output):
             return output
     if isinstance(output, str):
         text = _strip_fence(output)
-        for parser in (json.loads, ast.literal_eval):
-            try:
-                value = parser(text)
-            except (ValueError, SyntaxError, json.JSONDecodeError):
-                continue
-            if isinstance(value, list):
-                return value
+        candidates = [text]
+        start, end = text.find("["), text.rfind("]")
+        if start != -1 and end > start:
+            candidates.append(text[start:end + 1])
+        for candidate in candidates:
+            for parser in (json.loads, ast.literal_eval):
+                try:
+                    value = parser(candidate)
+                except (ValueError, SyntaxError, json.JSONDecodeError):
+                    continue
+                if isinstance(value, list):
+                    return value
     raise ToolError("T5.NOT_LIST", "covariates must be a list of strings")
 
 
