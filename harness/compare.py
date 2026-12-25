@@ -124,7 +124,8 @@ def _run_baseline(task_spec: TaskSpec, sequences: dict, config: dict,
 
     # T1
     result = tools["T1"].run(
-        {"disease": task_spec.disease, "treatments": task_spec.treatments, "top_k": 3}, ctx)
+        {"disease": task_spec.disease, "treatments": task_spec.treatments,
+         "exclude_nct_ids": task_spec.exclude_nct_ids, "top_k": 3}, ctx)
     episode.results["T1"] = result.to_dict()
     ctx.log("tool", "T1", "ok", f"{len(result.output.get('trials', []))} trials",
             result.meta.get("latency_ms", 0))
@@ -230,7 +231,8 @@ def _run_b2(task_spec: TaskSpec, sequences: dict, config: dict,
 
     # T1
     result = tools["T1"].run(
-        {"disease": task_spec.disease, "treatments": task_spec.treatments, "top_k": 3}, ctx)
+        {"disease": task_spec.disease, "treatments": task_spec.treatments,
+         "exclude_nct_ids": task_spec.exclude_nct_ids, "top_k": 3}, ctx)
     episode.results["T1"] = result.to_dict()
     ctx.log("tool", "T1", "ok", f"{len(result.output.get('trials', []))} trials",
             result.meta.get("latency_ms", 0))
