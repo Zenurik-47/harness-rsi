@@ -33,22 +33,45 @@ def _parse_list(output):
     raise ToolError("T5.NOT_LIST", "covariates must be a list of strings")
 
 
+def _protocol_summary(protocol: dict) -> str:
+    parts = []
+    eligibility = protocol.get("eligibility")
+    if isinstance(eligibility, str) and eligibility.strip():
+        parts.append("Eligibility:\n" + eligibility.strip())
+    measures = []
+    for item in protocol.get("primary_outcomes") or []:
+        if isinstance(item, dict):
+            measure = item.get("measure") or item.get("description") or item.get("name")
+        else:
+            measure = item
+        if measure and str(measure).strip():
+            text = str(measure).strip()
+            if text not in measures:
+                measures.append(text)
+    if measures:
+        parts.append("Primary outcomes: " + "; ".join(measures))
+    return "\n".join(parts)[:800]
+
+
 class CovariateExtractor(Tool):
     name = "T5"
 
     def run(self, payload: dict, ctx) -> ToolResult:
         protocol = payload.get("protocol") or {}
         ctx.extra["t5_protocol"] = protocol
+        disease = ((ctx.extra.get("t2_task") or {}).get("disease")
+                   or str(protocol.get("question") or "")[:160])
         treatments = protocol.get("treatments")
         if not isinstance(treatments, list):
             treatments = []
         prompt = render(
             load_prompt("t5_covariates.txt"),
-            DISEASE=str(protocol.get("question") or "")[:160],
+            DISEASE=disease,
             TREATMENTS=", ".join(
                 str(t.get("treatment") or "") for t in treatments if isinstance(t, dict)
             ),
             PROTOCOL=json.dumps(protocol, ensure_ascii=False)[:2400],
+            PROTOCOL_SUMMARY=_protocol_summary(protocol),
         )
         result = self._generate(prompt, ctx, payload.get("repair"))
         output = result.get("output")

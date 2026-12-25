@@ -88,11 +88,13 @@ def cmd_run(args) -> int:
         tte_cfg["timeout_s"] = args.tte_timeout
     out_dir = args.out or str(ROOT / ".tmp" / "out")
     delivery_root = args.deliveries or str(ROOT / ".tmp" / "deliveries")
-    return run(config, out_dir, delivery_root, args.backend, verbose=args.verbose)
+    step_review = False if getattr(args, "no_step_review", False) else None
+    return run(config, out_dir, delivery_root, args.backend, verbose=args.verbose,
+               step_review=step_review)
 
 
 def cmd_compare(args) -> int:
-    from .compare import render_comparison, run_compare
+    from .compare import render_comparison, render_modes, run_compare, run_modes
     config = _load_config(args.config)
     _apply_http_args(args, config)
     if args.search_endpoint:
@@ -102,11 +104,21 @@ def cmd_compare(args) -> int:
     if getattr(args, "tte_timeout", None):
         config.setdefault("tte", {})["timeout_s"] = args.tte_timeout
     out_dir = args.out or str(ROOT / ".tmp" / "out")
-    baseline, harness = run_compare(config, out_dir, args.backend, args.task)
-    print(render_comparison(baseline, harness))
-    if baseline.report.get("error") or harness.report.get("error"):
+    raw_modes = getattr(args, "modes", "B0,H1") or "B0,H1"
+    modes = [item.strip().upper() for item in raw_modes.split(",") if item.strip()]
+    if modes == ["B0", "H1"]:
+        baseline, harness = run_compare(config, out_dir, args.backend, args.task)
+        print(render_comparison(baseline, harness))
+        if baseline.report.get("error") or harness.report.get("error"):
+            return 2
+        counts = harness.report.get("assertion_counts", {})
+        return 0 if int(counts.get("fail", 0)) == 0 else 1
+    results = run_modes(config, out_dir, args.backend, args.task, modes=modes)
+    print(render_modes(results))
+    episodes = list(results.values())
+    if any(episode.report.get("error") for episode in episodes):
         return 2
-    counts = harness.report.get("assertion_counts", {})
+    counts = (episodes[-1].report or {}).get("assertion_counts", {}) if episodes else {}
     return 0 if int(counts.get("fail", 0)) == 0 else 1
 
 
@@ -222,6 +234,8 @@ def main(argv=None) -> int:
     p_run.add_argument("--tte-base-url", default=None, help="native TTE service base URL (default https://tteagent.com)")
     p_run.add_argument("--tte-timeout", type=int, default=None, help="per-call timeout for native TTE endpoints")
     p_run.add_argument("--verbose", action="store_true", help="show verification findings and repair rules")
+    p_run.add_argument("--no-step-review", action="store_true",
+                       help="skip the per-step natural-language HITL checkpoints")
     p_run.set_defaults(func=cmd_run)
 
     p_compare = sub.add_parser("compare", help="same-case A/B comparison: baseline B0 vs harness H1")
@@ -242,6 +256,8 @@ def main(argv=None) -> int:
     p_compare.add_argument("--search-endpoint", default=None, help="POST endpoint for T1 retrieval")
     p_compare.add_argument("--tte-base-url", default=None, help="native TTE service base URL")
     p_compare.add_argument("--tte-timeout", type=int, default=None, help="per-call timeout for TTE")
+    p_compare.add_argument("--modes", default="B0,H1",
+                           help="comma-separated ablation modes (default B0,H1; e.g. B0,B1,B2,B3)")
     p_compare.set_defaults(func=cmd_compare)
 
     p_dict = sub.add_parser("dict", help="dictionary ingestion")

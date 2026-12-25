@@ -123,10 +123,12 @@ def build_bundle(criteria: list, variables: list, dict_version: str = "",
     """Select variables for the T3 bundle and render the prompt block."""
     index = DictIndex(variables)
     chosen = {}
+    top_per_criterion = []
     for criterion in criteria:
         hits = index.search(criterion.get("text", ""), k=per_criterion)
         if not hits:
             continue
+        top_per_criterion.append(hits[0]["variable"].sql_name)
         for rank, hit in enumerate(hits):
             var = hit["variable"]
             key = var.sql_name
@@ -140,13 +142,14 @@ def build_bundle(criteria: list, variables: list, dict_version: str = "",
 
     ordered = sorted(chosen.values(), key=lambda r: (-r["score"], r["rank"]))
     rendered = []
+    rendered_names = set()
     used_tokens = 0
-    for record in ordered:
+
+    def _append(record):
+        nonlocal used_tokens
         var = record["variable"]
         block = _render_variable(var)
         cost = max(1, len(block) // 4)
-        if used_tokens + cost > budget_tokens and rendered:
-            continue
         used_tokens += cost
         rendered.append({
             "name": var.name,
@@ -161,6 +164,30 @@ def build_bundle(criteria: list, variables: list, dict_version: str = "",
             "matched_criteria": record["matched_criteria"],
             "text": block,
         })
+        rendered_names.add(var.sql_name)
+
+    # Phase 1: reserve each criterion's Top-1 variable under the token budget.
+    for name in top_per_criterion:
+        if not name or name in rendered_names:
+            continue
+        record = chosen.get(name)
+        if not record:
+            continue
+        block = _render_variable(record["variable"])
+        cost = max(1, len(block) // 4)
+        if used_tokens + cost <= budget_tokens or not rendered:
+            _append(record)
+
+    # Phase 2: fill any remaining budget by global score / rank.
+    for record in ordered:
+        var = record["variable"]
+        if var.sql_name in rendered_names:
+            continue
+        block = _render_variable(var)
+        cost = max(1, len(block) // 4)
+        if used_tokens + cost > budget_tokens and rendered:
+            continue
+        _append(record)
     body = "\n\n".join(r["text"] for r in rendered)
     return {
         "dataset": dataset,

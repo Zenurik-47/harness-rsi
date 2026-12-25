@@ -23,10 +23,10 @@ Adhere strictly to this 10-field JSON structure:
   "intervention_model": "PARALLEL",
   "masking": "NONE",
   "primary_outcomes": [
-    {"measure": "Overall Survival", "description": "string", "timeFrame": "5 years"}
+    {"measure": "Overall Survival", "description": "string", "timeFrame": "<duration with unit, e.g. 24 months>"}
   ],
   "secondary_outcomes": [
-    {"measure": "string", "description": "string", "timeFrame": "5 years"}
+    {"measure": "string", "description": "string", "timeFrame": "<duration with unit, e.g. 24 months>"}
   ],
   "handling_interim_events": "Censor at treatment switch or loss to follow-up."
 }
@@ -37,6 +37,7 @@ Strict requirements:
 - allocation MUST be one of: RANDOMIZED, NON_RANDOMIZED, NA.
 - intervention_model MUST be one of: PARALLEL, CROSSOVER, FACTORIAL, SINGLE_GROUP, SEQUENTIAL.
 - masking MUST be one of: NONE, SINGLE, DOUBLE, TRIPLE, QUADRUPLE.
-- primary_outcomes MUST have >= 1 object with non-empty measure, description, timeFrame (e.g. "5 years").
+- primary_outcomes MUST have >= 1 object with non-empty measure, description, timeFrame (e.g. "24 months").
 - handling_interim_events MUST be a non-empty string.
+{{L3_LEARNED_CONSTRAINTS}}
 - Output JSON only, no explanation.

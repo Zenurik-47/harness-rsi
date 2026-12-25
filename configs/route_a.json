@@ -5,6 +5,7 @@
     "model": "t2-dpo",
     "api_key_env": "MATPOOL_VLLM_KEY",
     "timeout_s": 180,
+    "cache_dir": ".tmp/llm_cache",
     "models": {
       "SYNTH": "deepseek-chat",
       "T2": "t2-dpo",
@@ -41,6 +42,7 @@
   },
   "verifier": {
     "max_l1_rounds": 3,
-    "max_patches": 3
+    "max_patches": 3,
+    "inject_episodic_hints": true
   }
 }

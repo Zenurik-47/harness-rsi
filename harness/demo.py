@@ -80,7 +80,8 @@ def build_backend(config: dict = None, backend_name: str = "scripted",
                            int(http_cfg.get("timeout_s", 120)),
                            models=http_cfg.get("models") or {},
                            base_urls=http_cfg.get("base_urls") or {},
-                           api_key_envs=http_cfg.get("api_key_envs") or {})
+                           api_key_envs=http_cfg.get("api_key_envs") or {},
+                           cache_dir=http_cfg.get("cache_dir", ""))
     if backend_name == "tte":
         from .backends.tte import TTEBackend
         tte_cfg = config.get("tte", {})
@@ -132,6 +133,7 @@ def build_controller(task: TaskSpec = None, sequences: dict = None,
         max_rounds=int(vers.get("max_l1_rounds", 3)),
         max_patches=int(vers.get("max_patches", 3)),
         backend_name=backend_name, on_step=on_step,
+        inject_episodic_hints=bool(vers.get("inject_episodic_hints", True)),
     )
 
 

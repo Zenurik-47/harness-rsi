@@ -5,6 +5,7 @@
     "model": "local-model",
     "api_key_env": "HARNESS_API_KEY",
     "timeout_s": 120,
+    "cache_dir": "",
     "models": {},
     "base_urls": {},
     "api_key_envs": {}
@@ -26,6 +27,7 @@
   },
   "verifier": {
     "max_l1_rounds": 3,
-    "max_patches": 3
+    "max_patches": 3,
+    "inject_episodic_hints": true
   }
 }

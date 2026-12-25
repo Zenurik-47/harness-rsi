@@ -3,6 +3,15 @@ You need to anticipate a brief list of covariates that would be used in the stat
 
 Disease: {{DISEASE}}
 Treatment: {{TREATMENTS}}
+
+Protocol JSON:
+{{PROTOCOL}}
+
+Protocol summary:
+{{PROTOCOL_SUMMARY}}
+
+{{L3_LEARNED_CONSTRAINTS}}
+
 Covariates:
 
 Your answer should contain and ONLY contain one list of 8 to 15 covariates that would be used in the statistical analysis.

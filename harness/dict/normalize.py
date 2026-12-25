@@ -11,19 +11,19 @@ import re
 from pathlib import Path
 
 KNOWLEDGE_DIR = Path(__file__).resolve().parents[2] / "knowledge"
-_OVERRIDES = None
+_OVERRIDES_CACHE: dict[str, dict] = {}
 
 
 def load_overrides(path: str = None) -> dict:
-    global _OVERRIDES
-    if _OVERRIDES is None:
-        target = Path(path) if path else KNOWLEDGE_DIR / "seer_overrides.json"
+    target = Path(path) if path else KNOWLEDGE_DIR / "seer_overrides.json"
+    key = str(target.resolve())
+    if key not in _OVERRIDES_CACHE:
         if target.exists():
             with open(target, "r", encoding="utf-8") as fh:
-                _OVERRIDES = json.load(fh)
+                _OVERRIDES_CACHE[key] = json.load(fh)
         else:
-            _OVERRIDES = {}
-    return _OVERRIDES
+            _OVERRIDES_CACHE[key] = {}
+    return _OVERRIDES_CACHE[key]
 
 
 def normalize_name(name: str) -> str:

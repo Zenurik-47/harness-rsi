@@ -9,6 +9,7 @@ count. Verifier findings and repair rules are only shown with --verbose.
 """
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 import textwrap
@@ -18,7 +19,7 @@ from pathlib import Path
 from .backends.base import BackendError
 from .contracts import TaskContext, ToolError
 from .demo import build_backend, build_controller, resolve_trials_path
-from .layers.controller import latest_result
+from .layers.controller import latest_result, parse_step_directives
 from .layers.task_spec import TaskSpec
 from .synthesis import (_outcomes_from_protocol, flatten_arms, parse_selection, synthesize,
                         synthesize_with_model)
@@ -148,13 +149,18 @@ def build_sequences(design: dict, protocol: dict) -> dict:
 
 class Studio:
     def __init__(self, config: dict, out_dir: str, delivery_root: str,
-                 backend_name: str = "scripted", verbose: bool = False, ask=None):
+                 backend_name: str = "scripted", verbose: bool = False, ask=None,
+                 step_review: bool = None):
         self.config = config
         self.out_dir = out_dir
         self.delivery_root = delivery_root
         self.backend_name = backend_name
         self.verbose = verbose
         self.ask = ask or input
+        if step_review is None:
+            step_review = backend_name != "scripted"
+        self.step_review = bool(step_review)
+        self._undo_stack = []
         self.config_dir = Path(config.get("_path", ".")).resolve().parent
         search = config.get("search", {})
         endpoint = search.get("endpoint", "")
@@ -283,9 +289,9 @@ class Studio:
             backend_name=self.backend_name, on_step=self._on_step,
             dictionary=self.dictionary, data_dict=data_dict,
         )
+        self.controller = controller
         episode = controller.run(
             self.task, scenario=self.task.scenario, t1_result=self._t1_event)
-        self.controller = controller
         self.episode = episode
         self._revision_loop(controller, episode)
         paths = self._write_delivery(episode, protocol)
@@ -464,7 +470,202 @@ class Studio:
         handler = getattr(self, f"_show_{stage}", None)
         if handler:
             handler(event)
+        if self.step_review and stage in ("t2", "t3", "t4", "t5"):
+            return self._step_checkpoint(stage, event)
         return None
+
+    # ----------------------------------------------------------- step review
+    def _step_summary(self, step: str, result) -> str:
+        output = getattr(result, "output", None) if result is not None else None
+        if step == "T2":
+            data = output if isinstance(output, dict) else {}
+            question = " ".join(str(data.get("question") or "").split())[:100]
+            return f"{len(data)} fields | {question}"
+        if step == "T3":
+            data = output if isinstance(output, dict) else {}
+            bundle = data.get("bundle") or {}
+            names = [str(v.get("sql_name") or v.get("name") or "")
+                     for v in (bundle.get("variables") or [])]
+            return f"{len(names)} variables | {', '.join(names[:8])}"
+        if step == "T4":
+            data = output if isinstance(output, dict) else {}
+            sql = str(data.get("sql") or "")
+            preview = " ".join(sql.split())[:140]
+            return f"{len(sql)} chars | {preview}"
+        if step == "T5":
+            data = output if isinstance(output, dict) else {}
+            covariates = data.get("covariates") or []
+            return (f"{len(covariates)} covariates | "
+                    f"{', '.join(str(c) for c in covariates[:10])}")
+        return str(output)[:160]
+
+    def _print_step_preview(self, step: str, result) -> None:
+        print(f"    Step {step} preview: {self._step_summary(step, result)}")
+
+    def _deterministic_intent(self, step: str, text: str) -> dict:
+        fields = []
+        lowered = text.lower()
+        for token in ("timeFrame", "eligibility", "question", "treatments",
+                      "primary_outcomes", "secondary_outcomes",
+                      "handling_interim_events", "covariates", "sql", "Sex",
+                      "Age_at_diagnosis", "Tumor_Size_Summary_2016"):
+            if token.lower() in lowered and token not in fields:
+                fields.append(token)
+        intent = {
+            "target_step": step,
+            "summary": text[:240] or f"edit {step}",
+            "fields_affected": fields,
+            "instruction": text,
+        }
+        if step.upper() == "T3":
+            add, remove = parse_step_directives(text)
+            intent["directives"] = {"add": add, "remove": remove}
+        return intent
+
+    def _translate_intent(self, step: str, instruction: str,
+                          current_summary: str) -> dict:
+        text = str(instruction or "").strip()
+        if self.backend is not None:
+            from .backends.http import HttpBackend
+            if isinstance(self.backend, HttpBackend):
+                try:
+                    prompt = (
+                        f"Translate the researcher's edit instruction for pipeline step {step} "
+                        "into compact JSON with keys target_step, summary, fields_affected, "
+                        "instruction.\n"
+                        f"Current step summary: {current_summary}\n"
+                        f"Instruction: {text}\n"
+                        "Return JSON only.")
+                    ctx = TaskContext(extra={
+                        "step_review_step": step,
+                        "step_instruction": text,
+                    })
+                    result = self.backend.generate("SYNTH", prompt, ctx)
+                    payload = result.get("output") if isinstance(result, dict) else result
+                    if isinstance(payload, str):
+                        from .synthesis import _json_object
+                        payload = _json_object(payload)
+                    if isinstance(payload, dict):
+                        return {
+                            "target_step": str(payload.get("target_step") or step),
+                            "summary": str(payload.get("summary") or text)[:300],
+                            "fields_affected": [
+                                str(item) for item in (payload.get("fields_affected") or [])
+                            ][:8],
+                            "instruction": str(payload.get("instruction") or text),
+                        }
+                except Exception:
+                    pass
+        return self._deterministic_intent(step, text)
+
+    @staticmethod
+    def _print_intent(step: str, intent: dict) -> None:
+        print(f"    Intent for {step}: {intent.get('summary', '')}")
+        fields = intent.get("fields_affected") or []
+        if fields:
+            print(f"    Fields affected: {', '.join(str(item) for item in fields)}")
+        directives = intent.get("directives") or {}
+        if directives.get("add") or directives.get("remove"):
+            add = ", ".join(str(item) for item in (directives.get("add") or []))
+            remove = ", ".join(str(item) for item in (directives.get("remove") or []))
+            print(f"    Diff: +[{add}] -[{remove}]")
+
+    def _push_snapshot(self, stage: str, event: dict) -> None:
+        episode = event["episode"]
+        ctx = event["ctx"]
+        result = event.get("result")
+        output = None
+        if result is not None:
+            output = copy.deepcopy(getattr(result, "output", result))
+        stage_upper = stage.upper()
+        stage_results = {
+            key: copy.deepcopy(value)
+            for key, value in (episode.results or {}).items()
+            if key == stage_upper or key.startswith(stage_upper + "_")
+        }
+        extra_keys = {
+            "T2": ("protocol", "last_t2", "t2_task"),
+            "T3": ("protocol", "last_t2"),
+            "T4": ("protocol", "last_t4"),
+            "T5": ("protocol", "last_t5", "t5_protocol"),
+        }.get(stage_upper, ())
+        extra_backup = {
+            key: copy.deepcopy(ctx.extra.get(key))
+            for key in extra_keys if key in ctx.extra
+        }
+        self._undo_stack.append({
+            "stage": stage_upper,
+            "output": output,
+            "results": stage_results,
+            "extra": extra_backup,
+            "bundle": copy.deepcopy(ctx.bundle) if stage_upper == "T3" else None,
+            "criteria": copy.deepcopy(ctx.criteria) if stage_upper == "T3" else None,
+        })
+
+    def _undo_step(self, stage: str, event: dict):
+        if not self._undo_stack:
+            print("    Nothing to undo.")
+            return None
+        snapshot = self._undo_stack.pop()
+        snap_stage = snapshot["stage"]
+        episode = event["episode"]
+        ctx = event["ctx"]
+        for key in list((episode.results or {}).keys()):
+            if key == snap_stage or key.startswith(snap_stage + "_"):
+                del episode.results[key]
+        for key, value in (snapshot.get("results") or {}).items():
+            episode.results[key] = copy.deepcopy(value)
+        for key, value in (snapshot.get("extra") or {}).items():
+            ctx.extra[key] = copy.deepcopy(value)
+        if snapshot.get("bundle") is not None:
+            ctx.bundle = copy.deepcopy(snapshot["bundle"])
+        if snapshot.get("criteria") is not None:
+            ctx.criteria = copy.deepcopy(snapshot["criteria"])
+        if snap_stage == "T2" and snapshot.get("output") is not None:
+            ctx.extra["protocol"] = copy.deepcopy(snapshot["output"])
+            ctx.extra["last_t2"] = copy.deepcopy(snapshot["output"])
+        print(f"    Rolled back {snap_stage} to previous output.")
+        return {
+            "override_output": copy.deepcopy(snapshot.get("output")),
+            "undo": snap_stage,
+        }
+
+    def _step_checkpoint(self, stage: str, event: dict):
+        step = stage.upper()
+        self._print_step_preview(step, event.get("result"))
+        prompt = (f"Review {step}? [Enter=continue, type instruction, "
+                  "undo=rollback, q=cancel]: ")
+        try:
+            raw = self.ask(prompt)
+        except (EOFError, StopIteration, IndexError):
+            return None
+        choice = str(raw or "").strip()
+        if not choice:
+            return None
+        lowered = choice.lower()
+        if lowered in ("q", "quit", "exit"):
+            raise StudioExit("cancelled by user")
+        if lowered == "undo":
+            return self._undo_step(stage, event)
+        summary = self._step_summary(step, event.get("result"))
+        intent = self._translate_intent(step, choice, summary)
+        self._print_intent(step, intent)
+        confirm_prompt = f"Apply edit to {step}? [Enter=yes, n=cancel]: "
+        try:
+            reply = self.ask(confirm_prompt)
+        except (EOFError, StopIteration, IndexError):
+            return None
+        if str(reply or "").strip().lower() in ("n", "no", "q", "quit", "cancel"):
+            print(f"    Edit to {step} cancelled.")
+            return None
+        if self.controller is None:
+            print(f"    No controller available for {step} edit.")
+            return None
+        self._push_snapshot(stage, event)
+        edit = self.controller.edit_step(
+            stage, event["episode"], event["ctx"], intent)
+        print(f"    Updated {step} in place.")
+        return {"override_output": edit.get("output"), "edited": step}
 
     def _show_t1(self, event: dict) -> None:
         # The pre-search stage already reported retrieval; keep this silent.
@@ -675,5 +876,6 @@ class Studio:
 
 def run(config: dict, out_dir: str, delivery_root: str,
         backend_name: str = "scripted", verbose: bool = False,
-        ask=None) -> int:
-    return Studio(config, out_dir, delivery_root, backend_name, verbose, ask).run()
+        ask=None, step_review: bool = None) -> int:
+    return Studio(config, out_dir, delivery_root, backend_name, verbose, ask,
+                  step_review=step_review).run()

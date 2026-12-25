@@ -4,9 +4,31 @@ This is the hard ordering point: T4 may only use the columns that appear here.
 """
 from __future__ import annotations
 
+import re
+
 from ..contracts import ToolResult
 from ..dict.index import build_bundle
 from .base import Tool
+
+BULLET_RE = re.compile(r"^(?:[\*\-\u2022\u2023\u25e6]+|\d+[.)])\s*")
+PLACEHOLDERS = {
+    "", "none", "none specified", "n/a", "na", "not applicable", "nil",
+    "no exclusion criteria", "no exclusions", "-", "--",
+}
+
+
+def _clean_criterion(raw: str) -> str:
+    text = (raw or "").strip()
+    while True:
+        stripped = BULLET_RE.sub("", text).strip()
+        if not stripped or stripped == text:
+            text = stripped
+            break
+        text = stripped
+    normalized = text.lower().rstrip(".。").strip()
+    if not text or normalized in PLACEHOLDERS:
+        return ""
+    return text
 
 
 def parse_criteria(eligibility: str) -> list:
@@ -24,7 +46,7 @@ def parse_criteria(eligibility: str) -> list:
         if "exclusion criteria" in lowered:
             section = "exclusion"
             continue
-        text = line.lstrip("*-").strip()
+        text = _clean_criterion(line)
         if not text or section is None:
             continue
         counters[section] += 1

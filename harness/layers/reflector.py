@@ -12,16 +12,106 @@ RULES = {
     "SCHEMA.PROTOCOL": ("R8", "补齐协议缺失字段，保持十字段齐全。"),
     "FIELD.NO_EMPTY": ("R8", "补齐空字段：纳排两段、干预、主要终点都不能为空。"),
     "COHORT.NONEMPTY": ("R9", "队列过小：检查条件是否过严（尤其是时间窗与码值）。"),
+    "COHORT.OVERINCLUSIVE": ("R9", "队列人数偏多（条件过松或遗漏排除条件），请收紧过滤条件并核对所有 EXC-* 条件。"),
     "TIME.WINDOW": ("R9", "时间窗超出字典允许范围：月份用 0-24，诊断年份在数据覆盖范围内。"),
     "FOLLOWUP.COVERAGE": ("R10", "随访时间窗超过数据集随访长度，缩短终点时间窗。"),
     "CRITERIA.CONSISTENT": ("R11", "同一列上出现互相矛盾的条件，删除冲突谓词。"),
     "V2.SQL_ERROR": ("R12", "SQL 无法在 SQLite 执行，修正语法或列名。"),
+    "PARSE.FUNC_NOT_ALLOWED": ("R13", "禁止使用 CAST() 或非白名单函数，仅允许 julianday() 与 date()。"),
+    "PARSE.SYNTAX": ("R14", "修正 SQL 语法错误（括号、引号、关键字与末尾分号），仅输出单条可执行 SQLite SELECT。"),
+    "PARSE.STATEMENT_COUNT": ("R14", "只允许输出单条 SQL 语句，删除多余语句。"),
+    "PARSE.NO_SEER_BASE": ("R15", "必须包含至少一个 CTE，且第一个 CTE 必须 FROM seer_base。"),
+    "PARSE.CTE_CHAIN": ("R15", "后续每个 CTE 必须依次 FROM 上一个 CTE，形成线性过滤链。"),
+    "PARSE.FINAL_SOURCE": ("R15", "最终查询必须为 SELECT * FROM <最后一个CTE>;。"),
+    "PARSE.FINAL_WHERE": ("R15", "最终 SELECT 不得附加 WHERE 条件，所有过滤必须写在带标签的 CTE 内。"),
+    "PARSE.CTE_LIMIT": ("R16", "CTE 数量超过 12 个上限，请合并同类条件。"),
+    "CODE.SYNTAX": ("R4", "修正字面量形态（去首尾空白、禁止空串、数值列不得填非数字字符串）。"),
+    "SCHEMA.COVARIATES": ("R17", "协变量必须是非空字符串列表（Python/JSON 列表，8–15 项），不含空串或非字符串。"),
+    "ORDER.T3_BEFORE_T4": ("R0", "确保 T3 先于 T4 运行后再生成 SQL。"),
+    "PARSE.SQL": ("R14", "修正 SQL 语法错误（括号、引号、关键字与末尾分号），仅输出单条可执行 SQLite SELECT。"),
 }
-ORDER = ["PARSE.ELLIPSIS", "PARSE.PROSE", "PARSE.NO_CRITERION_TAG", "PARSE.SQL",
-         "VAR.IN_T3", "CODE.VERSION_GUARD", "CODE.DOMAIN", "COVERAGE.CRITERIA",
-         "SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "COHORT.NONEMPTY", "TIME.WINDOW",
-         "FOLLOWUP.COVERAGE", "CRITERIA.CONSISTENT", "V2.SQL_ERROR"]
+ORDER = [
+    "PARSE.ELLIPSIS", "PARSE.PROSE", "PARSE.NO_CRITERION_TAG", "PARSE.NO_SEER_BASE",
+    "PARSE.CTE_CHAIN", "PARSE.FINAL_SOURCE", "PARSE.FINAL_WHERE", "PARSE.CTE_LIMIT",
+    "PARSE.FUNC_NOT_ALLOWED", "PARSE.SYNTAX", "PARSE.STATEMENT_COUNT", "PARSE.SQL",
+    "VAR.IN_T3", "CODE.VERSION_GUARD", "CODE.SYNTAX", "CODE.DOMAIN",
+    "COVERAGE.CRITERIA", "SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "SCHEMA.COVARIATES",
+    "COHORT.NONEMPTY", "COHORT.OVERINCLUSIVE", "TIME.WINDOW", "FOLLOWUP.COVERAGE",
+    "CRITERIA.CONSISTENT", "V2.SQL_ERROR", "ORDER.T3_BEFORE_T4",
+]
 T2_CODES = {"SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "FOLLOWUP.COVERAGE"}
+FALLBACK = ("R0", "根据验证器失败详情定向修正违规项。")
+
+
+def _target_tool(code: str) -> str:
+    if code in T2_CODES:
+        return "T2"
+    if code == "SCHEMA.COVARIATES":
+        return "T5"
+    return "T4"
+
+
+def _evidence(finding, sub: dict = None) -> str:
+    where = finding.where if isinstance(finding.where, dict) else {}
+    source = dict(where)
+    if isinstance(sub, dict):
+        source.update({key: value for key, value in sub.items()
+                       if key not in ("code", "message")})
+    parts = []
+    violations = source.get("violations")
+    if isinstance(violations, list) and violations:
+        items = []
+        for item in violations[:3]:
+            if not isinstance(item, dict):
+                continue
+            column = item.get("column", "")
+            value = item.get("value", "")
+            line = item.get("line")
+            text = f"{column}={value!r}"
+            if line not in (None, "", 0, "0"):
+                text += f"@L{line}"
+            items.append(text)
+        if items:
+            parts.append("violations: " + ", ".join(items))
+    for key, label in (("missing", "missing"), ("extra", "extra"),
+                       ("columns", "columns"), ("duplicate", "duplicate"),
+                       ("duplicates", "duplicate"), ("empty_where", "empty_where"),
+                       ("trivial", "empty_where")):
+        value = source.get(key)
+        if value in (None, "", [], (), set()):
+            continue
+        if isinstance(value, (list, tuple, set)):
+            rendered = ",".join(str(item) for item in value)
+        else:
+            rendered = str(value)
+        parts.append(f"{label}: {rendered}")
+    return "; ".join(parts)
+
+
+def _message(finding, sub: dict = None) -> str:
+    base = ""
+    if isinstance(sub, dict):
+        base = str(sub.get("message") or finding.message or "")
+    else:
+        base = str(finding.message or "")
+    evidence = _evidence(finding, sub)
+    if evidence:
+        return f"{base} | {evidence}" if base else evidence
+    return base
+
+
+def _patch_for(target: str, finding, code: str, sub: dict = None) -> dict:
+    rule, instruction = RULES.get(code, FALLBACK)
+    return {
+        "rule": rule,
+        "target": target,
+        "target_tool": _target_tool(code),
+        "assertion": finding.assertion,
+        "code": code,
+        "instruction": instruction,
+        "message": _message(finding, sub),
+        "fields": finding.where.get("fields") or [],
+    }
 
 
 def build_patches(verdicts: dict, max_patches: int = 3) -> list:
@@ -37,43 +127,42 @@ def build_patches(verdicts: dict, max_patches: int = 3) -> list:
                 for sub in sub_errors:
                     if not isinstance(sub, dict):
                         continue
-                    code = sub.get("code") or finding.code or finding.assertion
-                    if code in seen or code not in RULES:
+                    code = sub.get("code") or finding.code or finding.assertion or "UNKNOWN"
+                    if code in seen:
                         continue
                     seen.add(code)
-                    rule, instruction = RULES[code]
-                    patches.append({
-                        "rule": rule,
-                        "target": target,
-                        "target_tool": "T2" if code in T2_CODES else "T4",
-                        "assertion": finding.assertion,
-                        "code": code,
-                        "instruction": instruction,
-                        "message": sub.get("message") or finding.message,
-                        "fields": finding.where.get("fields") or [],
-                    })
+                    patches.append(_patch_for(target, finding, code, sub))
                 continue
-            code = finding.code or finding.assertion
-            if code in seen or code not in RULES:
+            code = finding.code or finding.assertion or "UNKNOWN"
+            if code in seen:
                 continue
             seen.add(code)
-            rule, instruction = RULES[code]
-            patches.append({
-                "rule": rule,
-                "target": target,
-                "target_tool": "T2" if code in T2_CODES else "T4",
-                "assertion": finding.assertion,
-                "code": code,
-                "instruction": instruction,
-                "message": finding.message,
-                "fields": finding.where.get("fields") or [],
-            })
+            patches.append(_patch_for(target, finding, code))
     # Reserve the bounded repair budget for upstream failures before SQL symptoms.
     if any(p["code"] in T2_CODES for p in patches):
         patches.sort(key=lambda p: (p["code"] not in T2_CODES, p["code"] != "COHORT.NONEMPTY"))
     else:
         patches.sort(key=lambda p: ORDER.index(p["code"]) if p["code"] in ORDER else 99)
-    return patches[:max_patches]
+    if len(patches) <= max_patches:
+        return patches
+    selected = []
+    chosen = set()
+    seen_rules = set()
+    for index, patch in enumerate(patches):
+        if len(selected) >= max_patches:
+            break
+        if patch["rule"] in seen_rules:
+            continue
+        selected.append(patch)
+        chosen.add(index)
+        seen_rules.add(patch["rule"])
+    for index, patch in enumerate(patches):
+        if len(selected) >= max_patches:
+            break
+        if index in chosen:
+            continue
+        selected.append(patch)
+    return selected
 
 
 def _followup_instruction(data_dict: dict = None) -> str:

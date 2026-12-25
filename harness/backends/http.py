@@ -5,12 +5,14 @@ variable; nothing secret is stored in the repo. Endpoint: POST {base_url}/chat/c
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from .base import Backend, BackendError
 
@@ -20,7 +22,7 @@ class HttpBackend(Backend):
 
     def __init__(self, base_url: str, model: str, api_key_env: str = "HARNESS_API_KEY",
                  timeout_s: int = 120, models: dict = None, base_urls: dict = None,
-                 api_key_envs: dict = None):
+                 api_key_envs: dict = None, cache_dir: str = ""):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key_env = api_key_env
@@ -28,6 +30,7 @@ class HttpBackend(Backend):
         self.models = dict(models or {})
         self.base_urls = {key: str(value).rstrip("/") for key, value in (base_urls or {}).items()}
         self.api_key_envs = dict(api_key_envs or {})
+        self.cache_dir = str(cache_dir or "")
 
     def _model(self, tool: str) -> str:
         return self.models.get(tool, self.model)
@@ -109,6 +112,24 @@ class HttpBackend(Backend):
                 break
             lines.append(item)
             budget -= len(item)
+        extra = ctx.get("extra") if isinstance(ctx, dict) else getattr(ctx, "extra", None)
+        hints = extra.get("memory_hints") if isinstance(extra, dict) else None
+        if isinstance(hints, list) and hints:
+            lines += ["", "Historical verified fixes (reference only):"]
+            total = 0
+            for hint in hints[:3]:
+                if not isinstance(hint, dict):
+                    continue
+                if total >= 600:
+                    break
+                source = hint.get("source") or "seed"
+                patch_text = hint.get("patch") or hint.get("note") or ""
+                item = f"- [{hint.get('id', '')}] ({source}) {patch_text}"
+                remaining = 600 - total
+                if len(item) > remaining:
+                    item = item[:max(0, remaining - 1)] + "…"
+                lines.append(item)
+                total += len(item)
         lines += [
             "",
             "Return strictly the requested format (JSON / SQL / list) only, with no "
@@ -122,7 +143,7 @@ class HttpBackend(Backend):
         user_prompt = prompt
         if repair:
             user_prompt = f"{prompt}\n{self._repair_feedback(tool, ctx, repair)}"
-        key = self._api_key(tool)
+        temperature = 0
         payload = {
             "model": model,
             "messages": [
@@ -130,8 +151,31 @@ class HttpBackend(Backend):
                                               "Answer with the requested format only."},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0,
+            "temperature": temperature,
         }
+        cache_path = None
+        if self.cache_dir and temperature == 0:
+            cache_key = hashlib.sha256(json.dumps({
+                "base": base,
+                "model": model,
+                "messages": payload["messages"],
+                "temperature": 0,
+            }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+            cache_path = Path(self.cache_dir) / f"{cache_key}.json"
+            if cache_path.exists():
+                try:
+                    cached = json.loads(cache_path.read_text(encoding="utf-8"))
+                    meta = dict(cached.get("meta") or {})
+                    meta["cache_hit"] = True
+                    meta["latency_ms"] = 0
+                    return {
+                        "output": cached.get("output"),
+                        "raw": cached.get("raw", ""),
+                        "meta": meta,
+                    }
+                except (OSError, ValueError, json.JSONDecodeError):
+                    pass
+        key = self._api_key(tool)
         headers = {"Content-Type": "application/json"}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -169,4 +213,18 @@ class HttpBackend(Backend):
         if repair:
             meta["repair_count"] = len(repair)
             meta.setdefault("extra", {})["repair_count"] = len(repair)
+        if cache_path is not None:
+            meta["cache_hit"] = False
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_path = cache_path.with_name(
+                    f"{cache_path.name}.{os.getpid()}.tmp")
+                tmp_path.write_text(json.dumps({
+                    "output": message,
+                    "raw": message,
+                    "meta": meta,
+                }, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_path, cache_path)
+            except OSError:
+                pass
         return {"output": message, "raw": message, "meta": meta}
