@@ -29,7 +29,12 @@ def v0_ok_sql_passes():
 def v0_bad_sql_reports_ellipsis_and_missing_tag():
     verdict = run_v0({"t4_sql": load("t4_bad0.sql")})
     assert verdict.status == "fail", verdict.summary()
-    found = codes(verdict)
+    sql_findings = [f for f in verdict.findings if f.assertion == "PARSE.SQL"]
+    assert len(sql_findings) == 1, verdict.summary()
+    found = {
+        item.get("code")
+        for item in sql_findings[0].where.get("sub_errors", [])
+    }
     assert "PARSE.ELLIPSIS" in found, found
     assert "PARSE.NO_CRITERION_TAG" in found, found
 

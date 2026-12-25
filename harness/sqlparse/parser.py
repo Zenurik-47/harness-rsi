@@ -1,6 +1,7 @@
 """Recursive-descent parser for the T4 SQL subset (contract §2.3)."""
 from __future__ import annotations
 
+import math
 import re
 
 from . import nodes as N
@@ -59,8 +60,10 @@ class Parser:
             body = tok.value.strip()
             body = re.sub(r"^/\*|\*/$", "", body).strip()
             body = re.sub(r"^--", "", body).strip()
-            match = TAG_RE.search(body)
+            match = TAG_RE.fullmatch(body)
             if match:
+                if self.pending_tag:
+                    self.error("PARSE.SYNTAX", "multiple criterion tags for one CTE", tok)
                 self.pending_tag = f"{match.group(1).upper()}-{int(match.group(2))}"
             elif body:
                 self.error("PARSE.PROSE", f"comment is not a criterion tag: {body[:60]!r}", tok)
@@ -88,6 +91,8 @@ class Parser:
         self.skip_comments()
         if self.peek().kind != "eof":
             self.error("PARSE.STATEMENT_COUNT", "only a single statement is allowed")
+        if self.pending_tag:
+            self.error("PARSE.SYNTAX", "unattached criterion tag")
         return query
 
     def _parse_ctes(self, query: N.Query) -> None:
@@ -153,7 +158,7 @@ class Parser:
 
     # ------------------------------------------------------------ expressions
     PREC = {"OR": 1, "AND": 2, "NOT": 3, "CMP": 4, "BETWEEN": 4, "IN": 4, "IS": 4,
-            "+": 5, "-": 5, "*": 6, "/": 6}
+            "NOT_TEST": 4, "+": 5, "-": 5, "*": 6, "/": 6}
 
     def _expr(self, min_prec: int):
         left = self._prefix()
@@ -239,26 +244,19 @@ class Parser:
             self.error("PARSE.SYNTAX", "expected '(' after IN")
             return items
         self.advance()
-        guard = 0
-        while guard < 500:
-            guard += 1
-            tok = self.peek()
-            if tok.kind == "eof":
-                self.error("PARSE.SYNTAX", "unterminated IN list")
+        while True:
+            if self.at("ellipsis"):
+                self.error("PARSE.ELLIPSIS", "ellipsis is not allowed; list every value or use BETWEEN")
+                self.advance()
+            elif self.at("eof") or self.at("punct", ")"):
+                self.error("PARSE.SYNTAX", "expected IN list item")
                 break
-            if tok.kind == "ellipsis":
-                self.error("PARSE.ELLIPSIS", "ellipsis is not allowed; list every value or use BETWEEN", tok)
-                self.advance()
-                continue
-            if self.at("punct", ")"):
-                self.advance()
+            else:
+                items.append(self._expr(5))
+            if not self.at("punct", ","):
                 break
-            if self.at("punct", ","):
-                self.advance()
-                continue
-            items.append(self._expr(5))
-            if self.at("punct", ","):
-                self.advance()
+            self.advance()
+        self.expect("punct", ")")
         return items
 
     def _prefix(self):
@@ -270,6 +268,8 @@ class Parser:
             self.advance()
             raw = tok.value
             value = float(raw) if "." in raw else int(raw)
+            if not raw.isascii() or not math.isfinite(value):
+                raise ValueError("invalid numeric literal")
             return N.Lit(value=value, kind="num", line=tok.line, col=tok.col)
         if tok.kind == "str":
             self.advance()
@@ -279,7 +279,10 @@ class Parser:
             return N.NotOp(operand=self._expr(4), line=tok.line, col=tok.col)
         if tok.kind == "op" and tok.value == "-":
             self.advance()
-            return N.Neg(operand=self._expr(7), line=tok.line, col=tok.col)
+            operand = self._expr(7)
+            if isinstance(operand, N.Lit) and operand.kind == "num":
+                return N.Lit(value=-operand.value, kind="num", line=tok.line, col=tok.col)
+            return N.Neg(operand=operand, line=tok.line, col=tok.col)
         if tok.kind == "punct" and tok.value == "(":
             self.advance()
             inner = self._expr(0)
@@ -288,6 +291,22 @@ class Parser:
         if tok.kind == "ident":
             self.advance()
             if self.at("punct", "("):
+                if tok.value.upper() == "CAST":
+                    self.advance()  # '('
+                    expr = self._expr(0)
+                    self.expect("keyword", "AS")
+                    self.expect("ident")
+                    while self.at("ident"):  # e.g. DOUBLE PRECISION
+                        self.advance()
+                    if self.at("punct", "("):
+                        self.advance()
+                        self.expect("num")
+                        if self.at("punct", ","):
+                            self.advance()
+                            self.expect("num")
+                        self.expect("punct", ")")
+                    self.expect("punct", ")")
+                    return N.Func(name=tok.value, args=[expr], line=tok.line, col=tok.col)
                 self.advance()
                 args = []
                 while not self.at("punct", ")") and self.peek().kind != "eof":
@@ -307,11 +326,31 @@ class Parser:
         return N.Lit(value=None, kind="null", line=tok.line, col=tok.col)
 
 
+def _check_depth(node, depth=0):
+    if depth > 128:
+        raise ValueError("expression too deep")
+    if isinstance(node, N.Node):
+        for child in vars(node).values():
+            _check_depth(child, depth + 1)
+    elif isinstance(node, list):
+        for child in node:
+            _check_depth(child, depth)
+
+
 def parse_sql(src: str) -> "tuple[N.Query, list, list]":
     """Parse one statement; returns (query, errors, warnings).
 
     Errors are dicts because they cross the JSON boundary of the episode file.
     """
-    parser = Parser(src)
-    query = parser.parse()
+    try:
+        if not isinstance(src, str) or "\x00" in src:
+            raise ValueError("invalid SQL input")
+        parser = Parser(src)
+        query = parser.parse()
+        # Left-associative chains can parse iteratively but exhaust recursive visitors.
+        for select in [c.select for c in query.ctes] + [query.final]:
+            _check_depth(select.cols)
+            _check_depth(select.where)
+    except (ValueError, RecursionError, OverflowError):
+        return N.Query(), [ParseError("PARSE.SYNTAX", "invalid input or excessive SQL complexity").to_dict()], []
     return query, parser.errors, parser.warnings

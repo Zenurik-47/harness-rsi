@@ -32,6 +32,27 @@ def build_patches(verdicts: dict, max_patches: int = 3) -> list:
         if verdict is None:
             continue
         for finding in getattr(verdict, "failures", []):
+            sub_errors = finding.where.get("sub_errors")
+            if isinstance(sub_errors, list) and sub_errors:
+                for sub in sub_errors:
+                    if not isinstance(sub, dict):
+                        continue
+                    code = sub.get("code") or finding.code or finding.assertion
+                    if code in seen or code not in RULES:
+                        continue
+                    seen.add(code)
+                    rule, instruction = RULES[code]
+                    patches.append({
+                        "rule": rule,
+                        "target": target,
+                        "target_tool": "T2" if code in T2_CODES else "T4",
+                        "assertion": finding.assertion,
+                        "code": code,
+                        "instruction": instruction,
+                        "message": sub.get("message") or finding.message,
+                        "fields": finding.where.get("fields") or [],
+                    })
+                continue
             code = finding.code or finding.assertion
             if code in seen or code not in RULES:
                 continue

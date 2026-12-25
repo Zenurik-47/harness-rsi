@@ -66,32 +66,33 @@ class Lexer:
                 start, line, col = self.i, self.line, self.col
                 end = src.find("*/", self.i + 2)
                 if end == -1:
-                    out.append(Token("comment", src[self.i:], line, col))
+                    out.append(Token("unknown", src[self.i:], line, col))
                     self.i = n
                 else:
                     text = src[self.i:end + 2]
                     out.append(Token("comment", text, line, col))
                     self.i = end + 2
                 continue
-            if ch == "'":
-                start, line, col = self.i, self.line, self.col
+            if ch in ("'", '"'):
+                line, col = self.line, self.col
                 self.i += 1
                 buf = []
                 while self.i < n:
                     c = src[self.i]
-                    if c == "'":
-                        if self.i + 1 < n and src[self.i + 1] == "'":
-                            buf.append("'")
-                            self.i += 2
-                            continue
-                        self.i += 1
-                        break
-                    buf.append(c)
+                    self.i += 1
+                    if c == ch:
+                        if self.i < n and src[self.i] == ch:
+                            self.i += 1
+                        else:
+                            kind = "ident" if ch == '"' else "str"
+                            out.append(Token(kind, "".join(buf), line, col))
+                            break
                     if c == "\n":
                         self.line += 1
-                        self.line_start = self.i + 1
-                    self.i += 1
-                out.append(Token("str", "".join(buf), line, col))
+                        self.line_start = self.i
+                    buf.append(c)
+                else:
+                    out.append(Token("unknown", "unterminated quote", line, col))
                 continue
             if src.startswith("...", self.i) or src.startswith("\u2026", self.i):
                 width = 3 if src.startswith("...", self.i) else 1
