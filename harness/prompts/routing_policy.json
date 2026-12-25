@@ -1,0 +1,7 @@
+{
+  "version": "h0",
+  "cohorts_backtrack_round1": false,
+  "t2_codes": ["SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "FOLLOWUP.COVERAGE"],
+  "rule_overrides": {},
+  "order_prefix": []
+}

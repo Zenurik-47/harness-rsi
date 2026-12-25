@@ -1,6 +1,52 @@
 """Layer 6: Reflector — L1 in-episode repair hints (bounded to 3 patches)."""
 from __future__ import annotations
 
+import copy
+import json
+from pathlib import Path
+
+PROMPT_DIR = Path(__file__).resolve().parents[1] / "prompts"
+ROUTING_POLICY_PATH = PROMPT_DIR / "routing_policy.json"
+DEFAULT_ROUTING_POLICY = {
+    "version": "h0",
+    "cohorts_backtrack_round1": False,
+    "t2_codes": ["SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "FOLLOWUP.COVERAGE"],
+    "rule_overrides": {},
+    "order_prefix": [],
+}
+
+
+def load_routing_policy(path=None) -> dict:
+    target = Path(path) if path is not None else ROUTING_POLICY_PATH
+    raw = {}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        raw = {}
+    return _merge_policy(DEFAULT_ROUTING_POLICY, raw)
+
+
+def _merge_policy(base: dict, override: dict) -> dict:
+    policy = copy.deepcopy(base or DEFAULT_ROUTING_POLICY)
+    if not isinstance(override, dict):
+        return policy
+    for key, value in override.items():
+        if key == "rule_overrides" and isinstance(value, dict):
+            merged = dict(policy.get("rule_overrides") or {})
+            merged.update(copy.deepcopy(value))
+            policy["rule_overrides"] = merged
+        else:
+            policy[key] = copy.deepcopy(value)
+    return policy
+
+
+def effective_policy(policy: dict = None) -> dict:
+    base = load_routing_policy()
+    if isinstance(policy, dict):
+        return _merge_policy(base, policy)
+    return base
+
+
 RULES = {
     "PARSE.ELLIPSIS": ("R1", "展开省略号：把 IN (...) 中的每个码值写全，或改用 BETWEEN lo AND hi。"),
     "PARSE.PROSE": ("R2", "删除自由文本注释与自然语言条件；条件只能写成 SQL 谓词，注释仅保留 -- @criterion: <ID>。"),
@@ -39,12 +85,28 @@ ORDER = [
     "COHORT.NONEMPTY", "COHORT.OVERINCLUSIVE", "TIME.WINDOW", "FOLLOWUP.COVERAGE",
     "CRITERIA.CONSISTENT", "V2.SQL_ERROR", "ORDER.T3_BEFORE_T4",
 ]
-T2_CODES = {"SCHEMA.PROTOCOL", "FIELD.NO_EMPTY", "FOLLOWUP.COVERAGE"}
+T2_CODES = set(DEFAULT_ROUTING_POLICY["t2_codes"])
 FALLBACK = ("R0", "根据验证器失败详情定向修正违规项。")
 
 
-def _target_tool(code: str) -> str:
-    if code in T2_CODES:
+def rule_for(code: str, policy: dict = None) -> tuple:
+    policy = effective_policy(policy) if policy is not None else load_routing_policy()
+    rule, instruction = RULES.get(code, FALLBACK)
+    overrides = policy.get("rule_overrides") or {}
+    if isinstance(overrides, dict) and code in overrides:
+        override = overrides[code]
+        if isinstance(override, str) and override.strip():
+            instruction = override
+        elif isinstance(override, dict):
+            rule = str(override.get("rule") or rule)
+            instruction = str(override.get("instruction") or instruction)
+    return rule, instruction
+
+
+def _target_tool(code: str, policy: dict = None) -> str:
+    policy = effective_policy(policy) if policy is not None else load_routing_policy()
+    t2_codes = set(policy.get("t2_codes") or T2_CODES)
+    if code in t2_codes:
         return "T2"
     if code == "SCHEMA.COVARIATES":
         return "T5"
@@ -100,12 +162,13 @@ def _message(finding, sub: dict = None) -> str:
     return base
 
 
-def _patch_for(target: str, finding, code: str, sub: dict = None) -> dict:
-    rule, instruction = RULES.get(code, FALLBACK)
+def _patch_for(target: str, finding, code: str, sub: dict = None,
+               policy: dict = None) -> dict:
+    rule, instruction = rule_for(code, policy)
     return {
         "rule": rule,
         "target": target,
-        "target_tool": _target_tool(code),
+        "target_tool": _target_tool(code, policy),
         "assertion": finding.assertion,
         "code": code,
         "instruction": instruction,
@@ -114,7 +177,11 @@ def _patch_for(target: str, finding, code: str, sub: dict = None) -> dict:
     }
 
 
-def build_patches(verdicts: dict, max_patches: int = 3) -> list:
+def build_patches(verdicts: dict, max_patches: int = 3,
+                  policy: dict = None) -> list:
+    policy = effective_policy(policy) if policy is not None else load_routing_policy()
+    t2_codes = set(policy.get("t2_codes") or T2_CODES)
+    order_prefix = [str(code) for code in (policy.get("order_prefix") or [])]
     seen = set()
     patches = []
     for target in ("V0", "V1", "V2"):
@@ -131,18 +198,30 @@ def build_patches(verdicts: dict, max_patches: int = 3) -> list:
                     if code in seen:
                         continue
                     seen.add(code)
-                    patches.append(_patch_for(target, finding, code, sub))
+                    patches.append(_patch_for(
+                        target, finding, code, sub, policy=policy))
                 continue
             code = finding.code or finding.assertion or "UNKNOWN"
             if code in seen:
                 continue
             seen.add(code)
-            patches.append(_patch_for(target, finding, code))
+            patches.append(_patch_for(target, finding, code, policy=policy))
     # Reserve the bounded repair budget for upstream failures before SQL symptoms.
-    if any(p["code"] in T2_CODES for p in patches):
-        patches.sort(key=lambda p: (p["code"] not in T2_CODES, p["code"] != "COHORT.NONEMPTY"))
+    def _prefix_rank(code: str) -> int:
+        return order_prefix.index(code) if code in order_prefix else len(order_prefix)
+
+    if any(p["code"] in t2_codes for p in patches):
+        patches.sort(key=lambda p: (
+            p["code"] not in t2_codes,
+            p["code"] != "COHORT.NONEMPTY",
+            _prefix_rank(p["code"]),
+        ))
     else:
-        patches.sort(key=lambda p: ORDER.index(p["code"]) if p["code"] in ORDER else 99)
+        patches.sort(key=lambda p: (
+            0 if p["code"] in order_prefix else 1,
+            _prefix_rank(p["code"]),
+            ORDER.index(p["code"]) if p["code"] in ORDER else 99,
+        ))
     if len(patches) <= max_patches:
         return patches
     selected = []

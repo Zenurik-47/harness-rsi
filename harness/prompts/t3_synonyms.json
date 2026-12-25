@@ -1,0 +1,8 @@
+{
+  "version": "h0",
+  "synonyms": [
+    {"pattern": "\\b(nsclc|non-small cell lung)\\b", "expansion": "lung bronchus primary site"},
+    {"pattern": "\\b(prostate|psa)\\b", "expansion": "prostate primary site"},
+    {"pattern": "\\b(colorectal|colon|rectal)\\b", "expansion": "colon rectum primary site"}
+  ]
+}

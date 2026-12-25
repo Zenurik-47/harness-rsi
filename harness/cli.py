@@ -188,6 +188,68 @@ def cmd_test(args) -> int:
     return run_tests()
 
 
+def cmd_l3_split(args) -> int:
+    from .l3.split import build_split_manifest
+    manifest = build_split_manifest(
+        args.src, args.out,
+        per_split=int(args.per_split), seed=int(args.seed))
+    summary = {
+        "out": str(args.out),
+        "per_split": int(args.per_split),
+        "seed": int(args.seed),
+        "counts": {
+            name: len(manifest.get("splits", {}).get(name, []))
+            for name in ("selftest", "dev", "holdout")
+        },
+        "oncology": {
+            name: sum(1 for task in manifest.get("splits", {}).get(name, [])
+                      if task.get("is_oncology"))
+            for name in ("selftest", "dev", "holdout")
+        },
+        "manifest_sha256": manifest.get("manifest_sha256", ""),
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_l3_run(args) -> int:
+    from .l3.runner import run_l3
+    config = _load_config(args.config)
+    _apply_http_args(args, config)
+    if getattr(args, "search_endpoint", None):
+        config.setdefault("search", {})["endpoint"] = args.search_endpoint
+    if getattr(args, "tte_base_url", None):
+        config.setdefault("tte", {})["base_url"] = args.tte_base_url
+    if getattr(args, "tte_timeout", None):
+        config.setdefault("tte", {})["timeout_s"] = args.tte_timeout
+    out_dir = args.out or str(ROOT / ".tmp" / "l3_run")
+    archive = run_l3(
+        manifest_path=args.manifest,
+        config=config,
+        out_dir=out_dir,
+        generations=int(args.generations),
+        candidates=int(args.candidates),
+        backend_name=args.backend,
+        allow_mock=bool(getattr(args, "allow_mock", False)),
+    )
+    summary = {
+        "out_dir": archive.get("out_dir"),
+        "archive_path": archive.get("archive_path"),
+        "report_path": archive.get("report_path"),
+        "backend": archive.get("backend"),
+        "candidate_count": archive.get("candidate_count", 0),
+        "promoted": [
+            item.get("candidate_id")
+            for item in archive.get("lineage", []) or []
+        ],
+        "final_parent": archive.get("final_parent"),
+        "proposal_errors": archive.get("proposal_errors", []),
+        "stop_reason": archive.get("stop_reason"),
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 1 if summary["proposal_errors"] else 0
+
+
 def main(argv=None) -> int:
     try:  # Windows default console encoding mangles Chinese report text
         sys.stdout.reconfigure(encoding="utf-8")
@@ -283,6 +345,42 @@ def main(argv=None) -> int:
 
     p_test = sub.add_parser("test", help="run the test suite")
     p_test.set_defaults(func=cmd_test)
+
+    p_l3 = sub.add_parser("l3", help="L3 cross-generation harness evolution")
+    p_l3_sub = p_l3.add_subparsers(dest="action", required=True)
+
+    p_l3_split = p_l3_sub.add_parser(
+        "split", help="build disjoint selftest/dev/holdout split manifest")
+    p_l3_split.add_argument("--src", required=True, help="standard.jsonl path")
+    p_l3_split.add_argument("--out", required=True, help="output split manifest JSON")
+    p_l3_split.add_argument("--per-split", type=int, default=6)
+    p_l3_split.add_argument("--seed", type=int, default=42)
+    p_l3_split.set_defaults(func=cmd_l3_split)
+
+    p_l3_run = p_l3_sub.add_parser("run", help="run L3 evolution")
+    p_l3_run.add_argument("--manifest", required=True, help="split manifest JSON")
+    p_l3_run.add_argument("--config", default=None)
+    p_l3_run.add_argument("--out", default=None)
+    p_l3_run.add_argument("--generations", type=int, default=1)
+    p_l3_run.add_argument("--candidates", type=int, default=2)
+    p_l3_run.add_argument("--backend", choices=["http", "tte", "scripted"],
+                          default="http")
+    p_l3_run.add_argument("--allow-mock", action="store_true",
+                          help="allow mock/scripted backends for unit testing")
+    p_l3_run.add_argument("--base-url", default=None)
+    p_l3_run.add_argument("--model", default=None)
+    p_l3_run.add_argument("--t4-base-url", default=None)
+    p_l3_run.add_argument("--t4-model", default=None)
+    p_l3_run.add_argument("--t5-base-url", default=None)
+    p_l3_run.add_argument("--t5-model", default=None)
+    p_l3_run.add_argument("--api-key-env", default=None)
+    p_l3_run.add_argument("--t4-api-key-env", default=None)
+    p_l3_run.add_argument("--t5-api-key-env", default=None)
+    p_l3_run.add_argument("--timeout", type=int, default=None)
+    p_l3_run.add_argument("--search-endpoint", default=None)
+    p_l3_run.add_argument("--tte-base-url", default=None)
+    p_l3_run.add_argument("--tte-timeout", type=int, default=None)
+    p_l3_run.set_defaults(func=cmd_l3_run)
 
     args = parser.parse_args(argv)
     return args.func(args)

@@ -62,20 +62,39 @@ def parse_criteria(eligibility: str) -> list:
 class CodeMapper(Tool):
     name = "T3"
 
-    def __init__(self, dictionary, budget_tokens: int = 1500, backend=None):
+    def __init__(self, dictionary, budget_tokens: int = 1500, backend=None,
+                 extra_synonyms=None):
         super().__init__(backend)
         self.dictionary = dictionary
         self.budget_tokens = budget_tokens
+        self.extra_synonyms = extra_synonyms
 
     def run(self, payload: dict, ctx) -> ToolResult:
         protocol = payload.get("protocol") or {}
         criteria = payload.get("criteria") or parse_criteria(protocol.get("eligibility", ""))
+        budget_tokens = self.budget_tokens
+        extra_synonyms = self.extra_synonyms
+        extra = getattr(ctx, "extra", None) if ctx is not None else None
+        if isinstance(extra, dict):
+            overrides = extra.get("l3_overrides")
+            if isinstance(overrides, dict):
+                if extra_synonyms is None and overrides.get("t3_synonyms") is not None:
+                    extra_synonyms = overrides.get("t3_synonyms")
+                params = overrides.get("params")
+                if isinstance(params, dict) and "budget_tokens" in params:
+                    try:
+                        budget_tokens = int(params["budget_tokens"])
+                    except (TypeError, ValueError):
+                        pass
+            if extra_synonyms is None and extra.get("t3_synonyms") is not None:
+                extra_synonyms = extra.get("t3_synonyms")
         bundle = build_bundle(
             criteria,
             self.dictionary.variables,
             dict_version=self.dictionary.dict_version,
             dataset=self.dictionary.dataset,
-            budget_tokens=self.budget_tokens,
+            budget_tokens=budget_tokens,
+            extra_synonyms=extra_synonyms,
         )
         ctx.bundle = bundle
         ctx.criteria = criteria

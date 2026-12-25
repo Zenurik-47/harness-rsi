@@ -94,7 +94,8 @@ def build_backend(config: dict = None, backend_name: str = "scripted",
 def build_controller(task: TaskSpec = None, sequences: dict = None,
                      config: dict = None, out_dir: str = ".tmp/out",
                      backend_name: str = "scripted", on_step=None,
-                     dictionary=None, data_dict: dict = None) -> Controller:
+                     dictionary=None, data_dict: dict = None,
+                     l3_overrides: dict = None, backend=None) -> Controller:
     """Build the full controller/tool set once and share it with Studio."""
     config = config or {}
     if dictionary is None:
@@ -110,7 +111,8 @@ def build_controller(task: TaskSpec = None, sequences: dict = None,
         data_dict = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
     memory = Memory(path=str(Path(out_dir) / "episodes_memory.jsonl"))
 
-    backend = build_backend(config, backend_name, sequences)
+    if backend is None:
+        backend = build_backend(config, backend_name, sequences)
 
     vers = config.get("verifier", {})
     search_cfg = config.get("search", {})
@@ -134,17 +136,20 @@ def build_controller(task: TaskSpec = None, sequences: dict = None,
         max_patches=int(vers.get("max_patches", 3)),
         backend_name=backend_name, on_step=on_step,
         inject_episodic_hints=bool(vers.get("inject_episodic_hints", True)),
+        l3_overrides=l3_overrides,
     )
 
 
 def run_task(task: TaskSpec, sequences: dict, config: dict = None,
              out_dir: str = ".tmp/out", backend_name: str = "scripted",
              on_step=None, dictionary=None, data_dict: dict = None,
-             scenario: str = None, t1_result=None) -> object:
+             scenario: str = None, t1_result=None,
+             l3_overrides: dict = None, backend=None) -> object:
     """Run one controller episode for an arbitrary task and backend queue."""
     controller = build_controller(
         task, sequences, config, out_dir, backend_name, on_step,
         dictionary=dictionary, data_dict=data_dict,
+        l3_overrides=l3_overrides, backend=backend,
     )
     return controller.run(task, scenario or task.scenario, t1_result=t1_result)
 

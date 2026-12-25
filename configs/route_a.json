@@ -7,15 +7,15 @@
     "timeout_s": 180,
     "cache_dir": ".tmp/llm_cache",
     "models": {
-      "SYNTH": "deepseek-chat",
+      "SYNTH": "deepseek-flash",
       "T2": "t2-dpo",
-      "T4": "deepseek-chat",
+      "T4": "deepseek-flash",
       "T5": "t5-dpo"
     },
     "base_urls": {
-      "SYNTH": "https://api.deepseek.com/v1",
+      "SYNTH": "https://api.deepseek.com",
       "T2": "http://127.0.0.1:8000/v1",
-      "T4": "https://api.deepseek.com/v1",
+      "T4": "https://api.deepseek.com",
       "T5": "http://127.0.0.1:8000/v1"
     },
     "api_key_envs": {

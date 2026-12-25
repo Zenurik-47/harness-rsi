@@ -1,14 +1,14 @@
 """Layer 2: Planner — five-step plan plus causal backtracking decisions."""
 from __future__ import annotations
 
-from .reflector import T2_CODES
+from .reflector import T2_CODES, effective_policy, load_routing_policy
 INCLUSION_CUES = ("non-malignant", "unknown extent", "behavior code not",
                   "exclude", "excluding")
 EMPTY_EXCLUSION = {"none specified", "none", "n/a"}
 EXCLUSION_HEADER = "exclusion criteria:"
 
 
-def plan_for(task, skip_t1: bool = False) -> list:
+def plan_for(task, skip_t1: bool = False, policy: dict = None) -> list:
     steps = [
         {"step": 1, "tool": "T1", "intent": f"检索与 {task.disease} 相关的已注册试验"},
         {"step": 2, "tool": "T2", "intent": "生成十字段协议 JSON"},
@@ -44,16 +44,23 @@ def _has_inverted_eligibility(protocol: dict) -> bool:
 
 
 def replan_for(patches: list, protocol: dict = None,
-               tried_t4_codes: set = None) -> dict:
+               tried_t4_codes: set = None, policy: dict = None) -> dict:
     """Route a failed verification round to T2 (protocol) or T4 (SQL)."""
+    policy = effective_policy(policy) if policy is not None else load_routing_policy()
+    t2_codes = set(policy.get("t2_codes") or T2_CODES)
     patches = list(patches or [])
     tried = set(tried_t4_codes or ())
     codes = {p.get("code") for p in patches if isinstance(p, dict)}
-    protocol_codes = sorted(code for code in codes if code in T2_CODES)
+    protocol_codes = sorted(code for code in codes if code in t2_codes)
     reason = ""
     if protocol_codes:
         reason = ("protocol-level failure (" + ", ".join(protocol_codes)
                   + "); backtrack to T2 to repair the protocol")
+    elif ("COHORT.NONEMPTY" in codes
+          and policy.get("cohorts_backtrack_round1")
+          and "COHORT.NONEMPTY" not in tried):
+        reason = ("COHORT.NONEMPTY under routing policy "
+                  "cohorts_backtrack_round1; backtrack to T2 to repair the protocol")
     elif "COHORT.NONEMPTY" in codes and _has_inverted_eligibility(protocol):
         reason = ("COHORT.NONEMPTY with inverted eligibility polarity; "
                   "backtrack to T2 to move exclusion items into Exclusion Criteria")

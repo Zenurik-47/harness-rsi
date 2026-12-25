@@ -15,7 +15,8 @@ from ..verifier.v0 import run_v0
 from ..verifier.v1 import run_v1
 from ..verifier.v2 import run_v2
 from .planner import plan_for, replan_for
-from .reflector import RULES, T2_CODES, build_patches, enrich_t2_patches
+from .reflector import (RULES, T2_CODES, build_patches, effective_policy,
+                        enrich_t2_patches, rule_for)
 
 _DIRECTIVE_RE = re.compile(r"(?:^|[\s,;，；])([+\-])\s*([A-Za-z_][A-Za-z0-9_]*)")
 _ADD_WORD_RE = re.compile(
@@ -204,7 +205,8 @@ class Controller:
     def __init__(self, tools: dict, dictionary, data_dict: dict, memory=None,
                  out_dir: str = ".tmp/out", max_rounds: int = 3, max_patches: int = 3,
                  backend_name: str = "scripted", on_step=None,
-                 inject_episodic_hints: bool = True):
+                 inject_episodic_hints: bool = True,
+                 l3_overrides: dict = None, routing_policy: dict = None):
         self.tools = tools
         self.dictionary = dictionary
         self.data_dict = data_dict or {}
@@ -220,6 +222,37 @@ class Controller:
         self.backend_name = backend_name
         self.on_step = on_step
         self.inject_episodic_hints = bool(inject_episodic_hints)
+        self.l3_overrides = (
+            copy.deepcopy(l3_overrides) if isinstance(l3_overrides, dict) else {}
+        )
+        raw_policy = self.l3_overrides.get("routing_policy")
+        if not isinstance(raw_policy, dict):
+            raw_policy = routing_policy if isinstance(routing_policy, dict) else None
+        self.routing_policy = effective_policy(raw_policy)
+        self.t2_codes = set(
+            self.routing_policy.get("t2_codes") or T2_CODES)
+        self.l3_prompt_slots = {}
+        slots = self.l3_overrides.get("prompt_slots")
+        if isinstance(slots, dict):
+            self.l3_prompt_slots = {
+                str(key): "" if value is None else str(value)
+                for key, value in slots.items()
+            }
+        params = self.l3_overrides.get("params")
+        if isinstance(params, dict):
+            if "max_l1_rounds" in params:
+                try:
+                    self.max_rounds = max(0, int(params["max_l1_rounds"]))
+                except (TypeError, ValueError):
+                    pass
+            if "max_patches" in params:
+                try:
+                    self.max_patches = max(1, int(params["max_patches"]))
+                except (TypeError, ValueError):
+                    pass
+            if "inject_episodic_hints" in params:
+                self.inject_episodic_hints = bool(
+                    params["inject_episodic_hints"])
 
     def _emit(self, stage: str, episode, ctx, **payload):
         if not self.on_step:
@@ -227,6 +260,22 @@ class Controller:
         event = {"stage": stage, "episode": episode, "ctx": ctx}
         event.update(payload)
         return self.on_step(event)
+
+    def _apply_l3_extra(self, ctx) -> None:
+        """Attach isolated per-candidate L3 overrides to ``ctx.extra``."""
+        if ctx is None:
+            return
+        if not isinstance(getattr(ctx, "extra", None), dict):
+            try:
+                ctx.extra = {}
+            except Exception:
+                return
+        if self.l3_overrides:
+            ctx.extra["l3_overrides"] = copy.deepcopy(self.l3_overrides)
+        if self.l3_prompt_slots:
+            ctx.extra["l3_prompt_slots"] = dict(self.l3_prompt_slots)
+        if self.routing_policy:
+            ctx.extra["routing_policy"] = copy.deepcopy(self.routing_policy)
 
     # ------------------------------------------------------------------ verify
     def _verify(self, task: dict, ctx, prepared: dict, criteria: list) -> dict:
@@ -259,6 +308,7 @@ class Controller:
         ctx.extra["last_t2"] = protocol
         ctx.extra["last_t4"] = t4_output.get("sql", "")
         ctx.extra["last_t5"] = t5_output
+        self._apply_l3_extra(ctx)
         return ctx
 
     def _recall(self, query, failure_codes=None, target_tool=None, k=3):
@@ -335,7 +385,8 @@ class Controller:
         episode = new_episode(scenario)
         episode.task = task_spec.to_dict()
         ctx = TaskContext(data_dict=self.data_dict, out_dir=self.out_dir)
-        episode.report["plan"] = plan_for(task_spec)
+        self._apply_l3_extra(ctx)
+        episode.report["plan"] = plan_for(task_spec, policy=self.routing_policy)
         episode.report["backend"] = self.backend_name
         failure_codes = set()
         fields_used = set()
@@ -344,8 +395,13 @@ class Controller:
 
         # T1 — reuse the retrieval the workspace already showed the user
         if t1_result is None:
+            exclude_nct_ids = list(
+                getattr(task_spec, "exclude_nct_ids", None) or [])
             result = self.tools["T1"].run(
-                {"disease": task_spec.disease, "treatments": task_spec.treatments, "top_k": 3}, ctx)
+                {"disease": task_spec.disease,
+                 "treatments": task_spec.treatments,
+                 "top_k": 3,
+                 "exclude_nct_ids": exclude_nct_ids}, ctx)
         else:
             result = t1_result
         episode.results["T1"] = result.to_dict()
@@ -393,7 +449,9 @@ class Controller:
             recall_codes = self._recall_code_set({"V0": v0_protocol})
             hits = self._recall(query, failure_codes=recall_codes, target_tool="T2")
             episode.memory = list(hits)
-            patches = build_patches({"V0": v0_protocol}, self.max_patches)
+            patches = build_patches(
+                {"V0": v0_protocol}, self.max_patches,
+                policy=self.routing_policy)
             protocol_patches = patches
             fields_used.update(field for p in patches for field in (p.get("fields") or []))
             if hits:
@@ -533,12 +591,15 @@ class Controller:
             if all(v.status != "fail" for v in verdicts.values()):
                 break
             last_round = round_no
-            patches = build_patches(verdicts, self.max_patches)
+            patches = build_patches(
+                verdicts, self.max_patches, policy=self.routing_policy)
             if not patches:
                 rounds.append({"round": round_no, "refused": "empty patch set",
                                "tokens_in": 0, "tokens_out": 0})
                 break
-            replan = replan_for(patches, protocol=protocol, tried_t4_codes=tried_t4_codes)
+            replan = replan_for(
+                patches, protocol=protocol, tried_t4_codes=tried_t4_codes,
+                policy=self.routing_policy)
             code_key = tuple(sorted({p["code"] for p in patches}))
             signature = (replan["target_tool"], code_key, _violation_fingerprint(verdicts))
             if signature in signatures:
@@ -550,7 +611,9 @@ class Controller:
             target = replan["target_tool"]
             if target == "T2":
                 patches = enrich_t2_patches(
-                    [p for p in patches if p["code"] in T2_CODES or p["code"] == "COHORT.NONEMPTY"],
+                    [p for p in patches
+                     if p["code"] in self.t2_codes
+                     or p["code"] == "COHORT.NONEMPTY"],
                     self.data_dict, protocol)
                 ctx.log("replan", "planner", "backtrack", f"T2: {replan['reason']}")
             if not patches:
@@ -689,11 +752,14 @@ class Controller:
                             or f.assertion == "SCHEMA.COVARIATES"]
             if cov_failures:
                 need_t5_repair = True
-                t5_patches = [p for p in build_patches({"V0": v0_cov}, self.max_patches)
+                t5_patches = [p for p in build_patches(
+                                  {"V0": v0_cov}, self.max_patches,
+                                  policy=self.routing_policy)
                               if p.get("code") == "SCHEMA.COVARIATES"][:1]
         if need_t5_repair:
             if not t5_patches:
-                rule, instruction = RULES["SCHEMA.COVARIATES"]
+                rule, instruction = rule_for(
+                    "SCHEMA.COVARIATES", self.routing_policy)
                 detail = ""
                 if t5_error is not None:
                     detail = getattr(t5_error, "detail", "") or str(t5_error)

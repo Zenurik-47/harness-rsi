@@ -1,12 +1,16 @@
 """BM25 retrieval over variable chunks + the T3 variable bundle renderer."""
 from __future__ import annotations
 
+import json
 import math
 import re
+from pathlib import Path
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 STOP = set("the a an of and or to in on for with without at by from is are be as not no "
            "patients patient who whom which that this these those".split())
+PROMPT_DIR = Path(__file__).resolve().parents[1] / "prompts"
+T3_SYNONYMS_PATH = PROMPT_DIR / "t3_synonyms.json"
 
 EXPAND = [
     (re.compile(r"\b(female|women|woman)\b", re.I), "sex gender"),
@@ -27,12 +31,97 @@ def tokenize(text: str) -> list:
     return [t for t in TOKEN_RE.findall((text or "").lower()) if t not in STOP and len(t) > 1]
 
 
-def expand_query(text: str) -> str:
+def load_t3_synonyms(path=None) -> list:
+    target = Path(path) if path is not None else T3_SYNONYMS_PATH
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        return []
+    if isinstance(raw, dict):
+        raw = raw.get("synonyms") or []
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        normalized = _normalize_synonym_entry(item)
+        if normalized:
+            out.append(normalized)
+    return out
+
+
+def _normalize_synonym_entry(item):
+    if isinstance(item, dict):
+        pattern = item.get("pattern")
+        expansion = item.get("expansion")
+    elif isinstance(item, (list, tuple)) and len(item) == 2:
+        pattern, expansion = item
+    else:
+        return None
+    if not isinstance(pattern, str) or not pattern.strip():
+        return None
+    if not isinstance(expansion, str) or not expansion.strip():
+        return None
+    return {"pattern": pattern, "expansion": expansion}
+
+
+def _normalize_synonyms(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        if isinstance(value.get("synonyms"), list):
+            value = value["synonyms"]
+        elif "pattern" in value and "expansion" in value:
+            value = [value]
+        else:
+            return []
+    if not isinstance(value, (list, tuple)):
+        return []
+    out = []
+    for item in value:
+        normalized = _normalize_synonym_entry(item)
+        if normalized:
+            out.append(normalized)
+    return out
+
+
+def resolve_synonyms(extra_synonyms=None) -> list:
+    merged = []
+    seen = set()
+    for entry in list(load_t3_synonyms()) + _normalize_synonyms(extra_synonyms):
+        key = (entry["pattern"], entry["expansion"])
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(entry)
+    return merged
+
+
+def compile_synonyms(entries) -> list:
+    compiled = []
+    for entry in _normalize_synonyms(entries):
+        try:
+            pattern = re.compile(entry["pattern"], re.IGNORECASE)
+        except re.error:
+            continue
+        compiled.append((pattern, entry["expansion"]))
+    return compiled
+
+
+def _expand_with(text: str, compiled_synonyms: list) -> str:
     extra = []
+    text = text or ""
     for pattern, expansion in EXPAND:
-        if pattern.search(text or ""):
+        if pattern.search(text):
             extra.append(expansion)
-    return (text or "") + (" " + " ".join(extra) if extra else "")
+    for pattern, expansion in compiled_synonyms:
+        if pattern.search(text):
+            extra.append(expansion)
+    return text + (" " + " ".join(extra) if extra else "")
+
+
+def expand_query(text: str, extra_synonyms=None) -> str:
+    compiled = compile_synonyms(resolve_synonyms(extra_synonyms))
+    return _expand_with(text, compiled)
 
 
 def code_label_pairs(var) -> list:
@@ -70,9 +159,12 @@ def compress_codes(var, max_codes: int = 12) -> str:
 class DictIndex:
     """Okapi BM25 over one chunk per variable. No dependencies, <20k chunks."""
 
-    def __init__(self, variables: list, k1: float = 1.5, b: float = 0.75):
+    def __init__(self, variables: list, k1: float = 1.5, b: float = 0.75,
+                 extra_synonyms=None):
         self.variables = variables
         self.k1, self.b = k1, b
+        self.compiled_synonyms = compile_synonyms(
+            resolve_synonyms(extra_synonyms))
         self.docs = [self._doc_text(v) for v in variables]
         self.tokens = [tokenize(d) for d in self.docs]
         self.lengths = [len(t) for t in self.tokens]
@@ -95,7 +187,7 @@ class DictIndex:
         return math.log(1 + (n - df + 0.5) / (df + 0.5))
 
     def search(self, query: str, k: int = 10) -> list:
-        terms = tokenize(expand_query(query))
+        terms = tokenize(_expand_with(query, self.compiled_synonyms))
         if not terms:
             return []
         scores = [0.0] * len(self.variables)
@@ -118,10 +210,34 @@ class DictIndex:
         return out
 
 
+def _active_context_extra() -> dict:
+    try:
+        from ..tools.base import current_extra
+        return current_extra()
+    except Exception:
+        return {}
+
+
 def build_bundle(criteria: list, variables: list, dict_version: str = "",
-                 dataset: str = "", budget_tokens: int = 1500, per_criterion: int = 3) -> dict:
+                 dataset: str = "", budget_tokens: int = 1500,
+                 per_criterion: int = 3, extra_synonyms=None) -> dict:
     """Select variables for the T3 bundle and render the prompt block."""
-    index = DictIndex(variables)
+    extra = _active_context_extra()
+    l3_overrides = extra.get("l3_overrides") if isinstance(
+        extra.get("l3_overrides"), dict) else {}
+    if extra_synonyms is None:
+        if isinstance(l3_overrides.get("t3_synonyms"), (dict, list)):
+            extra_synonyms = l3_overrides.get("t3_synonyms")
+        elif extra.get("t3_synonyms") is not None:
+            extra_synonyms = extra.get("t3_synonyms")
+    params = l3_overrides.get("params") if isinstance(
+        l3_overrides.get("params"), dict) else {}
+    if "budget_tokens" in params:
+        try:
+            budget_tokens = int(params["budget_tokens"])
+        except (TypeError, ValueError):
+            pass
+    index = DictIndex(variables, extra_synonyms=extra_synonyms)
     chosen = {}
     top_per_criterion = []
     for criterion in criteria:

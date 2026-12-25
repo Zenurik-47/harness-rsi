@@ -31,6 +31,17 @@ class HttpBackend(Backend):
         self.base_urls = {key: str(value).rstrip("/") for key, value in (base_urls or {}).items()}
         self.api_key_envs = dict(api_key_envs or {})
         self.cache_dir = str(cache_dir or "")
+        # Inherit a partial proposer route only from the same endpoint.
+        for role in ("SYNTH", "T4"):
+            if not (self.models.get(role) or self.base_urls.get(role)):
+                continue
+            base = self._base(role)
+            if self.base_urls.get("PROPOSER", base) != base:
+                continue
+            self.models.setdefault("PROPOSER", self._model(role))
+            self.base_urls.setdefault("PROPOSER", base)
+            self.api_key_envs.setdefault("PROPOSER", self._key_env(role))
+            break
 
     def _model(self, tool: str) -> str:
         return self.models.get(tool, self.model)
@@ -153,6 +164,9 @@ class HttpBackend(Backend):
             ],
             "temperature": temperature,
         }
+        if model == "deepseek-flash" and urllib.parse.urlparse(base).hostname == "api.deepseek.com":
+            # Thinking mode ignores temperature.
+            payload["thinking"] = {"type": "disabled"}
         cache_path = None
         if self.cache_dir and temperature == 0:
             cache_key = hashlib.sha256(json.dumps({
@@ -160,12 +174,18 @@ class HttpBackend(Backend):
                 "model": model,
                 "messages": payload["messages"],
                 "temperature": 0,
+                **({"thinking": payload["thinking"]} if "thinking" in payload else {}),
             }, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
             cache_path = Path(self.cache_dir) / f"{cache_key}.json"
             if cache_path.exists():
                 try:
                     cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                    meta = dict(cached.get("meta") or {})
+                    if (not isinstance(cached, dict)
+                            or not isinstance(cached.get("output"), str)
+                            or not cached["output"].strip()
+                            or not isinstance(cached.get("meta"), dict)):
+                        raise ValueError("invalid cache entry")
+                    meta = dict(cached["meta"])
                     meta["cache_hit"] = True
                     meta["latency_ms"] = 0
                     return {
