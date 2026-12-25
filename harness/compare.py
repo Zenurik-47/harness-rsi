@@ -15,7 +15,8 @@ from pathlib import Path
 from .backends.base import BackendError
 from .contracts import TaskContext, ToolError
 from .dataset import build as build_dataset
-from .demo import FIXTURES, ROOT, build_backend, run_task, sequences_for
+from .demo import (FIXTURES, ROOT, build_backend, resolve_trials_path,
+                   run_task, sequences_for)
 from .dict.model import load_dictionary
 from .episode import new_episode
 from .layers.planner import plan_for
@@ -85,10 +86,11 @@ def _run_baseline(task_spec: TaskSpec, sequences: dict, config: dict,
     if backend_name == "tte" and not search_endpoint:
         search_endpoint = backend.search_endpoint
     tools = {
-        "T1": TrialSearch(str(ROOT / "knowledge" / "trials.json"),
+        "T1": TrialSearch(resolve_trials_path(config, backend_name),
                           endpoint=search_endpoint,
                           timeout_s=int(search_cfg.get("timeout_s", 30)),
-                          api_key_env=search_cfg.get("api_key_env", "TTE_API_KEY")),
+                          api_key_env=search_cfg.get("api_key_env", "TTE_API_KEY"),
+                          dataset=search_cfg.get("dataset", "")),
         "T2": ProtocolGenerator(backend),
         "T3": CodeMapper(dictionary, budget_tokens=int(config.get("dict", {}).get("budget_tokens", 1500))),
         "T4": SqlGenerator(backend),

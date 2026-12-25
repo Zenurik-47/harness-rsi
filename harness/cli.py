@@ -134,6 +134,15 @@ def cmd_dict(args) -> int:
     return 2
 
 
+def cmd_trials(args) -> int:
+    from .trials_ingest import ingest_ctg_dir
+    if args.action == "ingest":
+        summary = ingest_ctg_dir(args.src, args.out, int(args.limit or 0))
+        print(json.dumps(summary, ensure_ascii=False))
+        return 0
+    return 2
+
+
 def cmd_probe(args) -> int:
     config = _load_config(args.config)
     backend = config.get("backend", "scripted")
@@ -241,6 +250,16 @@ def main(argv=None) -> int:
     p_dict.add_argument("--out", default=None)
     p_dict.add_argument("--version", default=None)
     p_dict.set_defaults(func=cmd_dict)
+
+    p_trials = sub.add_parser("trials", help="ClinicalTrials.gov trial corpus tools")
+    p_trials_sub = p_trials.add_subparsers(dest="action", required=True)
+    p_trials_ingest = p_trials_sub.add_parser(
+        "ingest", help="ingest CTG v2 NCT*.json files into SQLite FTS5")
+    p_trials_ingest.add_argument("--src", required=True, help="directory with NCT*.json files")
+    p_trials_ingest.add_argument("--out", required=True, help="output SQLite path")
+    p_trials_ingest.add_argument("--limit", type=int, default=0,
+                                 help="ingest only the first N sorted files (0 = all)")
+    p_trials_ingest.set_defaults(func=cmd_trials)
 
     p_probe = sub.add_parser("probe", help="inspect backend configuration")
     p_probe.add_argument("--config", default=None)

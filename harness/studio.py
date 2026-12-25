@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .backends.base import BackendError
 from .contracts import TaskContext, ToolError
-from .demo import build_backend, build_controller
+from .demo import build_backend, build_controller, resolve_trials_path
 from .layers.controller import latest_result
 from .layers.task_spec import TaskSpec
 from .synthesis import (_outcomes_from_protocol, flatten_arms, parse_selection, synthesize,
@@ -79,12 +79,13 @@ def _eligibility(criteria: list) -> str:
     return "\n".join(lines)
 
 
-def build_task(disease: str, design: dict) -> TaskSpec:
+def build_task(disease: str, design: dict, backend_name: str = "scripted") -> TaskSpec:
+    criteria = _criteria(design["age_floor"], design) if backend_name == "scripted" else []
     return TaskSpec(
         scenario="STUDIO_MULTI",
         disease=disease,
         treatments=list(design["treatments"]),
-        criteria=_criteria(design["age_floor"], design),
+        criteria=criteria,
         question=design["question"],
         references=list(design["references"]),
     )
@@ -164,9 +165,11 @@ class Studio:
             endpoint = base + "/search"
             timeout_s = int(tte_cfg.get("timeout_s", timeout_s))
         self.search = TrialSearch(
+            trials_path=resolve_trials_path(config, backend_name),
             endpoint=endpoint,
             timeout_s=timeout_s,
             api_key_env=search.get("api_key_env", "TTE_API_KEY"),
+            dataset=search.get("dataset", ""),
         )
         self.backend = (build_backend(config, backend_name)
                         if backend_name != "scripted" else None)
@@ -262,13 +265,16 @@ class Studio:
         self._print_synthesis()
         self._check_scripted_capability()
         self.dictionary = self._load_dictionary()
-        self.task = build_task(disease, self.design)
+        self.task = build_task(disease, self.design, backend_name=self.backend_name)
         self._print_lock()
         if self._ask_confirm() is False:
             raise StudioExit("cancelled by user")
-        base = json.loads((ROOT / "fixtures" / "t2_ok.json").read_text(encoding="utf-8"))
-        protocol = build_protocol(self.task, self.design, base)
-        sequences = build_sequences(self.design, protocol)
+        protocol = None
+        sequences = None
+        if self.backend_name == "scripted":
+            base = json.loads((ROOT / "fixtures" / "t2_ok.json").read_text(encoding="utf-8"))
+            protocol = build_protocol(self.task, self.design, base)
+            sequences = build_sequences(self.design, protocol)
         data_dict = self._load_data_dict()
         print("\n  Agent: running the study. Verification findings stay hidden unless")
         print("         you started with --verbose.\n")
@@ -294,7 +300,7 @@ class Studio:
             if raw:
                 break
             print("  Enter a disease, for example breast cancer.")
-        if "breast" not in raw.lower():
+        if "breast" not in raw.lower() and not getattr(self.search, "is_sqlite", False):
             print("  Note: the bundled registry and code tables cover breast cancer in this build.")
         return raw
 
@@ -383,7 +389,15 @@ class Studio:
 
     def _load_data_dict(self) -> dict:
         data = json.loads((ROOT / "knowledge" / "data_dict.json").read_text(encoding="utf-8"))
-        data["expected_eligible"] = self.design["expected"]
+        if self.backend_name == "scripted":
+            data["expected_eligible"] = self.design["expected"]
+        else:
+            configured = self.config.get("expected_eligible")
+            for key in ("data", "dataset", "data_dict"):
+                section = self.config.get(key)
+                if isinstance(section, dict) and "expected_eligible" in section:
+                    configured = section.get("expected_eligible")
+            data["expected_eligible"] = configured
         return data
 
     def _print_lock(self) -> None:
@@ -393,7 +407,12 @@ class Studio:
         print(THIN)
         self._paragraph("Disease", self.task.disease)
         self._paragraph("Comparison", " vs ".join(self.design["treatments"]))
-        self._paragraph("Cohort", f"women aged {self.design['age_floor']}+; expected eligible = {self.design['expected']}")
+        if self.backend_name == "scripted":
+            cohort = (f"women aged {self.design['age_floor']}+; "
+                      f"expected eligible = {self.design['expected']}")
+        else:
+            cohort = f"age {self.design['age_floor']}+ (dynamic protocol criteria)"
+        self._paragraph("Cohort", cohort)
         self._paragraph("Dictionary", self.dictionary_label)
         self._paragraph("Extract", "synthetic seer_base (200 rows; demo schema)")
         if self.backend_name == "http":

@@ -11,6 +11,7 @@
   },
   "search": {
     "endpoint": "",
+    "trials_path": "knowledge/trials_ctg.sqlite",
     "timeout_s": 30,
     "api_key_env": "TTE_API_KEY"
   },

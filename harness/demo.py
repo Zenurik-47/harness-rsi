@@ -19,6 +19,25 @@ def _fixture(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
 
 
+def resolve_trials_path(config: dict = None, backend_name: str = "scripted") -> str:
+    """Pick the configured trial store, falling back to the bundled registry."""
+    config = config or {}
+    fallback = ROOT / "knowledge" / "trials.json"
+    if backend_name == "scripted":
+        return str(fallback)
+    search_cfg = config.get("search", {}) or {}
+    configured = search_cfg.get("trials_path")
+    if configured:
+        target = Path(configured)
+        if not target.is_absolute():
+            candidate = ROOT / target
+            if candidate.exists():
+                target = candidate
+        if target.exists():
+            return str(target)
+    return str(fallback)
+
+
 def sequences_for(scenario: str) -> dict:
     protocol_ok = json.loads(_fixture("t2_ok.json"))
     protocol_bad = json.loads(_fixture("t2_bad.json"))
@@ -98,10 +117,11 @@ def build_controller(task: TaskSpec = None, sequences: dict = None,
     if backend_name == "tte" and not search_endpoint:
         search_endpoint = backend.search_endpoint
     tools = {
-        "T1": TrialSearch(str(ROOT / "knowledge" / "trials.json"),
+        "T1": TrialSearch(resolve_trials_path(config, backend_name),
                           endpoint=search_endpoint,
                           timeout_s=int(search_cfg.get("timeout_s", 30)),
-                          api_key_env=search_cfg.get("api_key_env", "TTE_API_KEY")),
+                          api_key_env=search_cfg.get("api_key_env", "TTE_API_KEY"),
+                          dataset=search_cfg.get("dataset", "")),
         "T2": ProtocolGenerator(backend),
         "T3": CodeMapper(dictionary, budget_tokens=int(config.get("dict", {}).get("budget_tokens", 1500))),
         "T4": SqlGenerator(backend),
