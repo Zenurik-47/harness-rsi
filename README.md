@@ -1,175 +1,229 @@
-# Harness（演示版 v0.5）
+# Harness-RSI
 
-TTE Agent 的薄层 Harness 演示实现：五个工具、V0–V2 共 16 条确定性断言、L1 修复闭环、四层记忆、三幕可复现 demo，以及一个从试验检索到研究交付的交互式工作台。
+TTE Agent 的薄层验证器驱动有界 RSI（L1 任务内自省 + L3 跨代演化）实现：五个工具（T1–T5）、V0–V2 共 16 条确定性断言、L1 定向修复与跨阶段回溯、四层记忆、B0–B3 公平消融阶梯、L3 跨代程序记忆演化闭环，以及支持逐步自然语言介入（HITL）的多病种交互式研究工作台。
 
 - 仓库：https://github.com/Zenurik-47/harness-rsi
-- 设计文档（仓库外）：`E:/Documents/RSI/方案文档/Harness落地实施方案_V0-V2.md`
-- 组会演示指南：[docs/演示指南.md](docs/演示指南.md)（项目现状、三幕脚本、Q&A、排障）
-- 全流程追踪：[docs/全流程追踪.md](docs/全流程追踪.md)（12 环节、提示词原文、产物落点、trace 命令）
+- 方案文档（仓库外）：`E:/Documents/RSI/方案文档/Harness与RSI方案.md`、`E:/Documents/RSI/方案文档/Harness落地实施方案_V0-V2.md`
+- 演化版本归档索引：[versions/INDEX.md](versions/INDEX.md)
+- 组会演示指南：[docs/演示指南.md](docs/演示指南.md)
+- 全流程追踪：[docs/全流程追踪.md](docs/全流程追踪.md)
 - 上游论文与数据项目：`E:/Documents/Biostats_project`（不随本仓库分发）
 
-范围声明：
+### 范围声明
 
-- 本轮只做 V0–V2，不做 V3，不做 L2/L3 的候选演化（设计文档 §5 只是规则备忘）。
-- 默认 `scripted` 后端用 fixture 序列模拟模型输出，合成试验阶段是本地模板并在界面标注 `local template (no model call)`；`http` 走 OpenAI 兼容服务，`tte` 走 TTE 的原生任务端点。
-- 队列数据是 200 行合成数据，不是病人数据；trial 语料是 5 条 `DEMO-NCT-*` 合成记录。
+- 本仓库实现 **L1（任务内自省修复）+ L3（跨代演化外层程序记忆）**，不做 L2（权重微调迭代）；所有评测结论均限定在**固定数据切分、固定模型与预算下相对基线的对比**，不构成临床可用性声明。
+- 当前验证器落地 **V0–V2 共 16 条确定性硬断言**（固定分母 16，`skip = 0`）；V3 方法学清单不计入硬门控与晋级判据。
+- 默认 `scripted` 后端使用 fixture 序列做离线单测与演示；`http` 后端接入 OpenAI 兼容推理服务（支持按工具分别路由本地 vLLM/LoRA 与 DeepSeek API，并对 `temperature=0` 开启请求级磁盘缓存）；`tte` 后端接入 TTE Agent 原生端点。
+- 队列执行基于 **2,000 行多病种动态合成数据**（按任务条件动态构造 `seer_base`），不含真实患者数据；T1 本地检索库支持 **6,065 条 ClinicalTrials.gov v2 试验**（SQLite FTS5）及演示语料回退。
+
+---
 
 ## 快速开始
 
-~~~bash
+```bash
 cd E:/Documents/RSI/codes/harness-rsi
-python -m harness run                     # 交互式工作台：检索试验 -> 选臂 -> 合成新试验 -> 交付
-python -m harness demo --scenario all     # 三幕依次跑；退出码 0 表示全部 16 条断言通过
-python -m tests.run_tests                 # 47 项单元/集成测试
-~~~
 
-现场讲解用 `python -m harness run`。它不是“从三个预置方案里挑一个”，而是：
+# 1. 运行全套单元与集成测试（当前 100/100 通过）
+python -m tests.run_tests
 
-1. 输入疾病（如 breast cancer），从 5 条注册试验里检索出 10 个治疗臂；
-2. 由研究者跨试验选 2–6 个臂（如 `1a,1b,4a`），系统把这些臂综合成一个**新的目标试验**，并打印问题、设计、终点、证据与理由；`scripted` 用本地模板，`http`/`tte` 调模型并在 Method 行显示 model 与真实延迟；
-3. 确认后依次执行协议、条件、变量包、合成队列、队列 SQL、三层验证、L1 修复、分析计划与终验；
-4. 最后把交付写到 `.tmp/deliveries/EPISODE_ID/`。
+# 2. 启动多病种交互式研究工作台（检索 -> 选臂 -> 合成新试验 -> 逐步 HITL -> 交付）
+python -m harness run
 
-单幕：`python -m harness demo --scenario S2`。每次运行把 episode 写到 `.tmp/out/ep_S2_TIMESTAMP_SUFFIX.json`，可用
-`python -m harness verify --episode .tmp/out/ep_S2_TIMESTAMP_SUFFIX.json` 重新渲染，或用
-`python -m harness trace --episode .tmp/out/ep_S2_TIMESTAMP_SUFFIX.json --step t4` 按环节追踪。
+# 3. 离线三幕演示（S1/S2/S3）
+python -m harness demo --scenario all
 
-## 交互式工作台
+# 4. 同案公平消融对比（B0–B3 / H1）
+python -m harness compare --modes B0,B1,B2,B3 --backend scripted
 
-`python -m harness run` 是主入口，不是固定队列回放：
+# 5. L3 跨代演化（先生成冻结划分清单，再运行多代演化）
+python -m harness l3 split --mode seer-oncology --per-split 6 --out .tmp/split.json
+python -m harness l3 run --manifest .tmp/split.json --config configs/route_a.json --generations 2 --candidates 2
+```
 
-1. 输入疾病；字典可回车用内置 `knowledge/seer_vars.json`，也可给 JSON/CSV/TSV/PDF 路径。
-2. 工作台先做 T1 检索，打印 5 条注册试验、10 个治疗臂；每个臂带 `1a` 这样的编号、治疗名、模态和年龄下限。
-3. 选臂：至少 2 个、至多 6 个，可跨试验混选，不限制治疗类别。示例 `1a,1b,4a`。`--backend scripted` 的内置 SQL 只覆盖 bcs/mastectomy 对比；选其他类别时用 `--backend http`。
-4. 系统综合出新目标试验：问题、设计、终点、证据试验与“为什么不是复制某一条记录”的理由。
-5. 锁定任务后回车执行；`q` 取消且不写交付。
-6. 执行阶段逐步打印真实耗时：检索、综合、协议、条件映射、建队列、写 SQL、验证修复、分析计划、终验、落盘；默认不打印 V0/V1/V2 明细，`--verbose` 才展开。
-7. 交付目录含 `study_brief.md`、`protocol.json`、`cohort.sql`、`analysis_plan.json`、`verification.json`；完整运行记录仍是一个 episode JSON。
+其他常用诊断命令：
 
-两条可直接复现的路径：
+```bash
+python -m harness probe --config configs/route_a.json        # 检查后端路由与环境变量配置
+python -m harness verify --episode .tmp/out/<ep>.json        # 重新渲染单次 episode 验证报告
+python -m harness trace --episode .tmp/out/<ep>.json --step t4  # 按环节追踪提示词、产物与耗时
+```
 
-- `1a,1b,4a`：3 臂来自 2 条试验。首版 SQL 删掉 EXC-1 块并让 EXC-2 引用不存在的 CTE，V1 报 `COVERAGE.CRITERIA`、V2 报 `V2.SQL_ERROR`，L1 用 R6+R12 修 1 轮后 16/16。
-- `5a,5b`：65+ 老年亚组，预期合格数 2。协议首版缺 `handling_interim_events`，V0 结构门 + 记忆 + R8 重跑 T2；SQL 一次通过，0 轮 L1。
+---
 
-界面文案全英文；疾病名和字典路径是自由输入，演示语料与合成队列固定为乳腺癌切分。
+## 目录结构
 
-## 三幕演示看什么
-
-| 场景 | 初始状态 | 过程 | 结果 |
-|---|---|---|---|
-| S1 | 金标协议 + 规整 SQL | 无失败 | 16/16 pass，0 轮修复 |
-| S2 | SQL 注入 3 个缺陷（省略号、`Sex = '3'`、漏 EXC-1 标签） | 第 1 轮 V0 抓省略号与漏标签；第 2 轮 V1 抓码域与条件覆盖 | 2 轮后 16/16 pass |
-| S3 | T2 缺 `handling_interim_events` | V0 结构门 fail → 情景记忆召回 `ep_seed_001` → 重生成 | 10 字段，随后全绿 |
-
-报告逐行给出：工具调用、meta（模型/ prompt hash / dict_version）、每条断言状态、失败码、L1 每轮补丁、记忆召回、四层记忆规模。
-
-## 目录
-
-~~~text
+```text
 harness/
-  cli.py demo.py studio.py synthesis.py report.py episode.py contracts.py dataset.py memory.py
-  layers/{task_spec,planner,controller,reflector}.py   七层中的 ①②③⑥
-  tools/{base,t1_search,t2_protocol,t3_codes,t4_sql,t5_covariates}.py
-  verifier/{v0,v1,v2}.py                              16 条断言
-  sqlparse/{lexer,parser,nodes}.py                     T4 的 SQL 子集前端
-  dict/{model,ingest,normalize,index}.py               字典摄取 + BM25
-  backends/{base,scripted,http,tte,replay}.py
-  prompts/{synthesis,t2_protocol,t4_sql,t5_covariates}.txt
-knowledge/{seer_vars.json,seer_overrides.json,data_dict.json,trials.json,memory/episodes.jsonl}
-fixtures/{task_s1.json,t2_ok.json,t2_bad.json,t4_ok.sql,t4_bad0.sql,t4_fixed1.sql}
-configs/default.json
-tests/
-~~~
+  cli.py               统一 CLI 入口（run / demo / compare / verify / trace / dict / trials / probe / test / l3）
+  studio.py            多病种交互式研究工作台（含逐步自然语言 HITL 检查点）
+  compare.py           B0–B3 / H1 同案公平消融运行器与并排报告
+  demo.py              三幕演示、控制器组装与后端构建
+  synthesis.py         跨试验选臂后的目标试验综合器（SYNTH）
+  dataset.py           多病种动态 2,000 行合成队列构造与 SQLite dry-run 执行器
+  memory.py            四层记忆中的情景记忆实现（episodes.jsonl 召回与回写）
+  contracts.py         ToolError / Meta / ToolResult / Finding / Verdict / TaskContext
+  episode.py           Episode 持久化与读取
+  report.py / trace.py 验证报告与全流程追踪渲染
+  trials_ingest.py     ClinicalTrials.gov v2 JSON -> SQLite FTS5 索引构建
+  layers/
+    task_spec.py       ① 任务规范（TaskSpec，支持 exclude_nct_ids 留一屏蔽）
+    planner.py         ② 规划器与执行序
+    controller.py      ③ 控制器（协议门、L1 闭环、V2->T2 因果回溯、best-so-far）
+    reflector.py       ⑥ 反射器（V0–V2 错误码到定向修复指令与路由策略）
+  tools/
+    base.py            工具基类
+    t1_search.py       T1 试验检索（SQLite FTS5 + 可仿真度重排 + 留一屏蔽 / 远程 POST /search）
+    t2_protocol.py     T2 协议生成（十字段 JSON + 尾括号容错恢复）
+    t3_codes.py        T3 编码映射（条件切分 + 同义词扩展 + BM25 词表检索 + 逐条件保底装箱）
+    t4_sql.py          T4 队列抽取 SQL 生成（受限子集方言）
+    t5_covariates.py   T5 SAP 协变量提取
+  verifier/
+    v0.py              V0 结构层（6 条断言）
+    v1.py              V1 编码层（5 条断言）
+    v2.py              V2 落地执行层（5 条断言）
+  sqlparse/
+    lexer.py / parser.py / nodes.py   自研 SQL 子集词法/语法前端（支持 DISTINCT / LIKE / 带符号数）
+  dict/
+    model.py / ingest.py / normalize.py / index.py   数据字典摄取（PDF/CSV/JSON）与 BM25 索引
+  backends/
+    base.py / scripted.py / http.py / tte.py / replay.py
+  l3/
+    freeze.py          冻结区 SHA-256 校验（验证器/解析器/数据集/字典/划分清单）
+    split.py           R1–R4 隔离划分生成器（standard / seer-oncology 模式）
+    patch.py           4 类外置程序记忆白名单、因果证据绑定、5-gram Holdout 防泄露校验
+    proposer.py        脱敏失败摘要（build_failure_digest）与候选补丁提议器
+    runner.py          L3 演化主循环（层级分 S(x)、配对零退化 Holdout 门控、rejected_history 负反馈）
+  prompts/
+    synthesis.txt / t2_protocol.txt / t4_sql.txt / t5_covariates.txt
+    routing_policy.json / t3_synonyms.json
+knowledge/
+  seer_vars.json       SEER 字典主库（168 变量 / 77 带码表 / 1,116 码行）
+  seer_overrides.json  核心变量别名与类型校准
+  data_dict.json       数据集级元信息（如随访上限）
+  trials_ctg.sqlite    ClinicalTrials.gov v2 6,065 条试验 SQLite FTS5 库
+  trials.json          离线演示试验语料
+  memory/episodes.jsonl 情景记忆库
+configs/
+  default.json         默认配置
+  route_a.json         Route A 混合路由配置（本地 LoRA T2/T5 + DeepSeek SYNTH/T4 + 磁盘缓存）
+versions/              L3 真机演化各代候选的程序记忆独立归档（含 INDEX.md）
+fixtures/              离线演示与单测 fixture
+docs/                  架构决策、演示指南、全流程追踪文档
+tests/                 20+ 测试模块，统一入口 python -m tests.run_tests
+```
 
-`knowledge/seer_vars.json` 由 `SEER.pdf` 离线解析得到，是 T3 检索与 V1 码域的共同来源；`seer_overrides.json` 是 7 个 demo 变量的人工校准（别名、dtype、sql_name）。`knowledge/trials.json` 现在每条记录带 `arms[]`，T1 返回完整臂，供工作台跨试验组合。
+---
 
-## 五个工具
+## 核心架构
 
-- T1 试验检索：默认本地词项检索；每条记录返回 `{nct_id,title,question,arms[]}`，空名/`N/A` 等占位臂会被过滤。`--search-endpoint` 可改走远程 `POST /search`（需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`）。
-- T2 协议生成：十字段 JSON（question / enrollment_count / treatments / eligibility / allocation / intervention_model / masking / primary_outcomes / secondary_outcomes / handling_interim_events）。工作台会把选中的参考试验与臂写进提示词，要求生成**一个新比较**而不是复制单条记录。
-- T3 条件与变量：把 `eligibility` 切成 `INC-n/EXC-n`，BM25 检索字典，按 1,500 token 预算生成变量包；**必须先于 T4**。
-- T4 队列 SQL：只允许变量包里的列；单条 `SELECT`、CTE ≤ 12、每个 CTE 带 `-- @criterion`、禁省略号。
-- T5 SAP 协变量：`{disease,treatments}` → `{covariates:[...]}`，只做形态校验。
+### 1. 五个工具（严格顺序 T1 → T2 → T3 → T4 → T5）
 
-## 16 条断言
+| 工具 | 职责 | 关键约束 |
+|---|---|---|
+| **T1 试验检索** | 在 `trials_ctg.sqlite`（6,065 条 CTG 试验）或远程 `/search` 检索参考试验 | 支持 TTE 可仿真度先验重排与 `exclude_nct_ids` **留一屏蔽（Leave-One-Out）** |
+| **T2 协议生成** | 输出 10 字段目标试验协议 JSON | 字段齐全、非空、含 `inclusion`/`exclusion` 段落与双臂定义 |
+| **T3 编码映射** | 将纳排条件切分为 `INC-n`/`EXC-n`，经同义词扩展与 BM25 检索字典生成变量包 | **必须排在 T4 之前**；逐条件 Top-1 保底装箱，受 `budget_tokens` 控制 |
+| **T4 队列抽取** | 仅依据 T3 变量包编写队列过滤 SQL | 单条 `SELECT`、CTE ≤ 12、首 CTE 读 `seer_base`、每 CTE 必带 `-- @criterion`、函数仅限 `julianday()`/`date()` |
+| **T5 统计计划** | 结合疾病、干预与协议摘要输出 SAP 协变量清单 | 非空字符串列表，过 `SCHEMA.COVARIATES` 校验 |
 
-V0（结构）6 条：`SCHEMA.PROTOCOL`、`SCHEMA.COVARIATES`、`PARSE.SQL`、`DIALECT.NO_PROSE`、`ORDER.T3_BEFORE_T4`、`FIELD.NO_EMPTY`。
+### 2. V0–V2 确定性验证器（16 条断言，固定分母）
 
-V1（编码）5 条：`VAR.IN_T3`、`CODE.DOMAIN`、`CODE.VERSION_GUARD`、`CODE.SYNTAX`、`COVERAGE.CRITERIA`。
+- **V0 结构层（6 条）**：`SCHEMA.PROTOCOL`、`SCHEMA.COVARIATES`、`PARSE.SQL`、`DIALECT.NO_PROSE`、`ORDER.T3_BEFORE_T4`、`FIELD.NO_EMPTY`。
+- **V1 编码层（5 条）**：`VAR.IN_T3`、`CODE.DOMAIN`、`CODE.VERSION_GUARD`、`CODE.SYNTAX`、`COVERAGE.CRITERIA`（拒绝漏标、重复标、空/恒真 `WHERE`）。
+- **V2 落地层（5 条）**：`EXEC.SUCCESS`、`COHORT.NONEMPTY`（2,000 行动态合成队列防全空与全未过滤）、`TIME.WINDOW`、`FOLLOWUP.COVERAGE`、`CRITERIA.CONSISTENT`（检测同列矛盾区间/等式）。
 
-V2（落地）5 条：`EXEC.SUCCESS`、`COHORT.NONEMPTY`（200 行合成数据，12 例已知合格；多于此数判过松）、`TIME.WINDOW`、`FOLLOWUP.COVERAGE`、`CRITERIA.CONSISTENT`。
+解析失败时 V1/V2 标 `skip`；L3 评分采用固定 16 分母（`skip = 0`）和层级分 $S(x) \in \{0,1,2,3\}$（依次通过 V0、V0+V1、V0+V1+V2）。
 
-解析失败时 V1/V2 标 `skip`，verdict 仍 fail；报告分开计 pass/fail/warn/skip。
+### 3. 四层记忆
 
-## L1 修复闭环
+- **工作记忆**：当前 episode 的 `TaskContext`、产物、报错与 trace（任务结束即归档）。
+- **情景记忆**：`knowledge/memory/episodes.jsonl`，按错误码/工具/词元召回历史成功修复记录（人工来源优先），修复成功后自动回写。
+- **语义记忆**：`knowledge/seer_vars.json` 等冻结领域知识，仅人工维护，L3 禁止修改。
+- **程序记忆**：L3 允许演化的 4 类外置策略——`prompt_slots`（`t2_protocol.txt`、`t4_sql.txt`、`t5_covariates.txt` 中的 `{{L3_LEARNED_CONSTRAINTS}}` 槽位）、`routing_policy.json`、`t3_synonyms.json`、`params`（`budget_tokens`、`max_l1_rounds`、`max_patches`、`inject_episodic_hints`）。
 
-- 每轮最多 3 条补丁，按 V0 → V1 → V2、结构错误优先排序；空补丁拒绝执行。
-- 同一组错误码重复出现 → 早停；最多 3 轮。
-- 每条补丁记录 `{rule, assertion, code, instruction}` 与修前/修后状态，写入 episode 的 `l1_rounds`。
+### 4. L1 任务内自省修复
 
-## 接真实模型
+- 协议门（V0 `SCHEMA.PROTOCOL`/`FIELD.NO_EMPTY`）先守住 T2；后续每轮最多应用 `max_patches` 条补丁（默认 3），最多 `max_l1_rounds` 轮（默认 3）。
+- 支持 **V2 → T2 因果回溯**（如 `FOLLOWUP.COVERAGE` 触发回退重修协议）与 **best-so-far** 保护（避免后续轮次改坏已通过断言）。
+- 相同错误码集合重复出现时早停，防止死循环。
 
-通用 OpenAI 兼容服务（合成/T2/T4/T5）：
+### 5. L3 跨代演化闭环
 
-~~~bash
-export HARNESS_API_KEY=...
-python -m harness run --backend http \
-  --base-url https://your-host/v1 --model your-model \
-  --t4-base-url https://your-code-host/v1 --t4-model your-code-model
-~~~
+- **冻结区防篡改**：演化前后对验证器、SQL 解析器、数据集、字典和 `split_manifest.json` 执行 SHA-256 校验（`freeze.py`）。
+- **脱敏失败摘要**：`proposer.py` 仅从 `selftest + dev` 失败断言中提取白名单诊断字段并截断，物理隔离 `holdout`，不喂入任务题面、协议全文或 SQL 原文。
+- **跨代负反馈（`rejected_history`）**：将前代被拒候选的 `{generation, candidate_id, decision, detail, ops_summary}`（对 `REJECT.LEAKAGE` 脱敏清空 `ops_summary`）注入下一代提示词，避免重复无效试错。
+- **前置校验门**：1–3 条原子 `ops`、白名单路径与参数边界、因果 `failure_code + evidence` 绑定、5-gram Holdout 防泄露校验（`REJECT.LEAKAGE`）。
+- **晋级判据**：自测集准入（`hard_pass` 不降且无 V0 崩溃）→ 保留集逐题配对零退化红线（$n_{10}=0$ 且总层级分不降）→ 开发集配对净增益晋级（单线精英父代）。
 
-- 工作台的“合成新目标试验”也走同一后端（tool 名 `SYNTH`），`--model` 同时用于这一步；`--t4-base-url/--t4-model` 只把写 SQL 的 T4 路由到另一个模型。
-- Method 行显示 `http model call | model <name> | <latency> ms`；延迟是本次网络与生成的真实耗时。
-- `--timeout` 控制单次调用超时；`--api-key-env` 改读哪个环境变量（默认 `HARNESS_API_KEY`）。
-- `--search-endpoint` 可把 T1 换成远程检索；接口需返回 `results` 或 `trials`，每条含 `question` 与 `treatments`。
+---
 
-TTE Agent 原生端点（`--backend tte`）：
+## 交互式工作台与消融实验
 
-~~~bash
-export TTE_API_KEY=...   # 服务端不校验时可省略
-python -m harness run --backend tte \
-  --tte-base-url https://tteagent.com --tte-timeout 120
-~~~
+### 交互式工作台（`python -m harness run`）
 
-- T1 自动指向 `{base}/search`；合成试验先调 `/generate` 取 protocol，T2 再调 `/generate`；T4 走 `/analyze/pseudocode`；T5 走 `/analyze/covariates`。
-- `/generate` 503 时会在合成阶段直接报 `TTE.HTTP` 并退出，**不会回退到本地模板**；此时改用 `--backend http` 或 `--backend scripted`。
-- TTE 没有 `repair` 字段：L1 补丁不会发给服务端，只在 `episode.meta.extra.repair_ignored` 留痕。
-- `/analyze/pseudocode` 返回的是论文方言的入排伪代码；适配器按 SQL 文本交给 V2，能否通过取决于返回内容。
+1. 自由输入疾病与可选外部字典（支持 PDF/CSV/JSON），T1 从本地 6,065 条 CTG SQLite 库或远程端点检索参考试验与治疗臂；
+2. 跨试验选 2–6 个臂，`SYNTH` 综合出新的目标试验；
+3. 支持在关键节点进行**逐步自然语言 HITL 审阅与修订**（传入 `--no-step-review` 可跳过）；
+4. 完整交付写入 `.tmp/deliveries/<EPISODE_ID>/`（`study_brief.md`、`protocol.json`、`cohort.sql`、`analysis_plan.json`、`verification.json`）。
 
-TTE Agent 站点（2026-12-05 实测，`https://tteagent.com`）：
+### B0–B3 公平消融（`python -m harness compare`）
 
-- `GET /health` 返回 200（0.056s），但 `protocol/coder/covariate` 三个 backend 的 `base_url` 都是 `null`。
-- `POST /search` 返回 200（1.814s），确实是真实检索；但 top 5 是筛查、行为干预、药物试验，没有保乳/全切臂。
-- `POST /generate` 返回 503 `protocol backend is unavailable`（0.259s）。
-- `POST /analyze/covariates` 返回 503 `covariate backend is unavailable`（0.416s）。
+| 模式 | 配置 | 检验目标 |
+|---|---|---|
+| `B0` | 原始单轮管线（给原始 `seer_base` 列名，无 T3 包、无 L1，含 T1 留一屏蔽） | 单轮生成基线 |
+| `B1` | B0 + T3 变量包 + V0–V2 验证（不修复） | T3 编码前置与词表约束的贡献 |
+| `B2` | 等 T4 预算独立采样 $k$ 个候选并按验证分选优（含 T1 留一屏蔽，无修复反馈） | 额外计算量能否解释 L1 收益 |
+| `B3` / `H1` | 完整 Harness（T3 + 情景记忆 + V0–V2 + L1 定向修复与因果回溯） | 定向验证反馈闭环的净收益 |
 
-因此 TTE 搜索可以接进 `--search-endpoint` 或 `--backend tte` 做真实检索演示，但当前返回的臂不适合本仓库的乳腺癌手术合成队列；论文生成与协变量端点不可用，原生适配器目前只验证了请求形状和响应解析，不能作为“论文模型已联调”的证据。
+---
 
-## 字典摄取
+## 接入真实模型与数据构建
 
-~~~bash
+### 1. OpenAI 兼容服务（支持分工具路由与磁盘缓存）
+
+推荐使用配置文件（参考 [configs/route_a.json](configs/route_a.json)）或命令行覆盖：
+
+```bash
+export HARNESS_API_KEY=...       # DeepSeek / 主端点 key
+export MATPOOL_VLLM_KEY=...      # 本地 vLLM / LoRA 端点 key（若需）
+
+python -m harness run --backend http --config configs/route_a.json
+```
+
+`HttpBackend` 统一使用 `temperature = 0`（对 `deepseek-flash` 显式关闭 thinking），并在配置 `cache_dir`（如 `.tmp/llm_cache`）时启用请求级 SHA-256 磁盘缓存（命中标记 `cache_hit=True`），支持 L3 多代演化断点续跑与复现。
+
+### 2. ClinicalTrials.gov 语料与字典构建
+
+```bash
+# 从 CTG v2 NCT*.json 目录构建本地 SQLite FTS5 索引
+python -m harness trials ingest --src path/to/ctg_json_dir --out knowledge/trials_ctg.sqlite
+
+# 字典摄取与低置信度条目复核
 python -m harness dict ingest --file path/to/SEER.pdf --out knowledge/seer_vars.json
-python -m harness dict ingest --file path/to/upload.csv --out knowledge/dicts/mine.json
+python -m harness dict ingest --file path/to/custom.csv --out knowledge/dicts/mine.json
 python -m harness dict review
-~~~
+```
 
-支持 PDF（SEER 版式）、CSV（name/label/type/codes 列，codes 用 `码=含义;...`）、JSON（`{variables:[...]}`）。XLSX/DOCX 未实现。解析产物记录 `provenance{file,page,line}` 与 `confidence`，`review` 列出 confidence < 0.8 的条目。
+### 3. TTE Agent 原生端点（`--backend tte`）
 
-## 测试与验收
+```bash
+python -m harness run --backend tte --tte-base-url https://tteagent.com --tte-timeout 120
+```
 
-`python -m tests.run_tests` 覆盖：V0/V1/V2 正反例、T3 条件切分与 7 列全命中、T1 排序与占位臂清洗、scripted 序列、HTTP 无 key 报错、TTE 原生端点的请求/解析与全管线、合成试验的本地模板/HTTP 模型/TTE `/generate` 三条路径、CSV 摄取、CLI probe/review、三幕 demo 端到端、工作台多试验三臂设计/65+ 子组/取消/外部字典、episode 落盘回读。
+注：2026-12-05 实测 `https://tteagent.com` 的 `/search` 可用，但 `/generate` 与 `/analyze/covariates` 返回 503；且 TTE 原生接口无 `repair` 字段，L1 补丁仅在 `meta.extra.repair_ignored` 留痕。
 
-当前实测：47/47 通过；字典 168 变量 / 77 带码表 / 1,116 码行；demo 变量包 16 变量 ≈1,448 token。
+---
+
+## 测试与真机实测概览
+
+- **自动化测试**：`python -m tests.run_tests` 当前 **100/100 通过**，覆盖 V0–V2 正反例与加固、SQL 解析器、T1 FTS5 检索与留一屏蔽、T3/T4/T5、情景记忆召回与回写、V2→T2 回溯、HITL 工作台、B0–B3 消融、HTTP 缓存、TTE 适配器、L3 冻结校验/划分/防泄露/负反馈/晋级全链路。
+- **L3 真机归档**：[versions/INDEX.md](versions/INDEX.md) 汇总了 6/6/6 切分下两轮真机演化各候选的程序记忆快照与配对指标（其中 Round 2 SEER oncology `gen2_cand1` 在避开第 1 代被拒路由后单点修改 `t4_sql.txt` 获 `PROMOTE`，自测 `hard_pass` 2/6 → 3/6，开发总层级分 +1，保留集 `hard_pass` 1/6 → 5/6 且 $n_{10}=0$）。
+
+---
 
 ## 已知限制
 
-- V1 没有 ICD-9/ICD-10 正则校验（demo 无 ICD 码列）；接 GEM 词表后补。
-- T5 无金标，不判对错。
-- 中文报告在旧 Windows 终端可能花屏（CLI 已强制 UTF-8）。
-- `replay` 后端可复放 episode，但没有独立 CLI 子命令。
-- TTE 的 `/generate` 与 `/analyze/covariates` 当前 503；原生适配器已写好并有单测，但端点恢复前不能算联调。TTE 也不接收 `repair`，L1 修复在 `--backend tte` 下不会改变服务端输出。
-- 工作台的合成队列与条件仍是乳腺癌手术模板；换成其他疾病时只做流程演示，不能解释队列数。
-
-## 迁移说明
-
-2026-12-04 从 `E:/Documents/RSI` 根目录迁至 `codes/harness-rsi`。代码内的资源路径均相对仓库根目录（`parents[1]/knowledge` 等），不依赖旧位置；运行前先 `cd` 到仓库根目录。
+- V1 尚未接入完整 ICD-9/ICD-10 GEM 词表校验；T5 仅做形态校验，无金标判对错。
+- L3 当前落地为**单线唯一父代**（精英打擂台），多父代 `(dev_score, novelty)` 候选池尚未启用。
+- `proposer.py` 的 `_desensitised_summary()` 目前依赖公开脱敏的验证器诊断文本，尚未对 `finding.message` 内置正则 PII/机构名掩码（接入真实受限日志前需补齐）。
+- `replay` 后端支持代码级复放，暂未暴露独立 CLI 子命令。
