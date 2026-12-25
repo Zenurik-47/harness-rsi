@@ -736,6 +736,20 @@ def _write_report(path: Path, archive: dict) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _rejection_feedback(entry):
+    feedback = {key: entry[key] for key in ("generation", "candidate_id", "decision", "detail")}
+    feedback["detail"] = str(feedback["detail"])[:160]
+    ops = entry["patch"].get("ops")
+    summaries = []
+    if isinstance(ops, list) and entry["decision"] != "REJECT.LEAKAGE":
+        for op in ops[:3]:
+            if isinstance(op, dict):
+                summaries.append(" ".join(str(op.get(k, ""))[:80]
+                                          for k in ("target", "path", "op", "value")))
+    feedback["ops_summary"] = summaries
+    return feedback
+
+
 def run_l3(manifest_path, config=None, out_dir: str = ".tmp/l3",
            generations: int = 1, candidates: int = 2,
            backend_name: str = None, backend=None,
@@ -932,6 +946,7 @@ def run_l3(manifest_path, config=None, out_dir: str = ".tmp/l3",
     }
 
     records = []
+    rejected_history: list[dict] = []
     candidate_ids = {"H0"}
     for gen in range(1, generations + 1):
         # Siblings share the exact state from which their evidence was collected.
@@ -950,7 +965,7 @@ def run_l3(manifest_path, config=None, out_dir: str = ".tmp/l3",
         try:
             patches = propose_candidates(
                 parent_state, digest, proposer_backend,
-                n_candidates=candidates, gen=gen)
+                n_candidates=candidates, gen=gen, rejected_history=rejected_history.copy())
             proposal_error = ""
         except Exception as exc:  # keep the generation loop auditable
             patches = []
@@ -1005,6 +1020,7 @@ def run_l3(manifest_path, config=None, out_dir: str = ".tmp/l3",
                     "metrics": {},
                     "paired": {},
                 })
+                rejected_history.append(_rejection_feedback(entry))
                 records.append(entry)
                 continue
             child_episodes = {}
@@ -1058,6 +1074,8 @@ def run_l3(manifest_path, config=None, out_dir: str = ".tmp/l3",
                     "patch": copy.deepcopy(patch),
                     "metrics": paired,
                 })
+            else:
+                rejected_history.append(_rejection_feedback(entry))
             records.append(entry)
 
     _assert_freeze()

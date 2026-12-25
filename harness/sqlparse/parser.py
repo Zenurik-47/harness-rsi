@@ -8,7 +8,7 @@ from . import nodes as N
 from .lexer import Lexer
 
 TAG_RE = re.compile(r"@criterion\s*:\s*(INC|EXC)\s*-\s*(\d+)", re.IGNORECASE)
-CMP_OPS = {"=", "==", "!=", "<>", "<", "<=", ">", ">="}
+CMP_OPS = {"=", "==", "!=", "<>", "<", "<=", ">", ">=", "LIKE", "NOT LIKE"}
 FUNC_WHITELIST = {"julianday", "date"}
 
 
@@ -135,6 +135,8 @@ class Parser:
             self.error("PARSE.SYNTAX", f"expected SELECT, got {self.peek().value!r}")
             return sel
         self.advance()
+        if self.at("keyword", "DISTINCT"):
+            self.advance()
         if self.at("op", "*"):
             self.advance()
             sel.cols = "*"
@@ -197,6 +199,8 @@ class Parser:
                 left = N.IsNull(operand=left, neg=neg, line=tok.line, col=tok.col)
             elif op in CMP_OPS:
                 self.advance()
+                if op == "NOT LIKE":
+                    self.advance()
                 right = self._expr(prec + 1)
                 left = N.Cmp(op=op, left=left, right=right, line=tok.line, col=tok.col)
             else:  # arithmetic
@@ -208,7 +212,7 @@ class Parser:
     def _infix_op(self, tok) -> "str | None":
         if tok.kind == "keyword":
             word = tok.value.upper()
-            if word in ("AND", "OR"):
+            if word in ("AND", "OR", "LIKE"):
                 return word
             if word == "IN":
                 return "IN"
@@ -218,6 +222,8 @@ class Parser:
                 return "IS"
             if word == "NOT":
                 nxt = self.peek(1)
+                if nxt.kind == "keyword" and nxt.value.upper() == "LIKE":
+                    return "NOT LIKE"
                 if nxt.kind == "keyword" and nxt.value.upper() in ("IN", "BETWEEN"):
                     return "NOT_TEST"
             return None

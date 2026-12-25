@@ -112,7 +112,8 @@ def _complementary(items):
     for item in items:
         if isinstance(item, N.Cmp):
             op = {"==": "=", "<>": "!="}.get(item.op, item.op)
-            inverse = {"=": "!=", "!=": "=", "<": ">=", ">=": "<", ">": "<=", "<=": ">"}
+            inverse = {"=": "!=", "!=": "=", "<": ">=", ">=": "<", ">": "<=", "<=": ">",
+                       "LIKE": "NOT LIKE", "NOT LIKE": "LIKE"}
             key = (_expression_key(item.left), _expression_key(item.right))
             if (key, inverse[op]) in seen:
                 return True
@@ -232,6 +233,12 @@ def run_v1(task: dict, bundle: dict, criteria: list, dictionary) -> Verdict:
                 if var.dtype == "numeric" and lit.kind == "str" and _numeric(lit.value) is None:
                     violations["CODE.SYNTAX"].append(
                         {**where_info, "message": "non-numeric value on a numeric variable"})
+                    continue
+                # A wildcard pattern is not a literal domain code.
+                if (isinstance(pred, N.Cmp) and pred.op in ("LIKE", "NOT LIKE")
+                        and pred.right is lit and lit.kind == "str"
+                        and ("%" in lit.value or "_" in lit.value)):
+                    unverified.add(var.sql_name)
                     continue
                 state = _domain_state(var, lit)
                 if state is None:

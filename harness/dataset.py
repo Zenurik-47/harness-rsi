@@ -1,10 +1,6 @@
-"""Synthetic seer_base for V2 execution (200 rows, 12 known eligible).
-
-Not patient data. The generator plants exactly twelve rows that satisfy the
-demo criteria and makes every other row violate exactly one criterion, so
-COHORT.NONEMPTY can be checked against a known answer. In dynamic mode the
-same 200-row table is generated generically from the T3 variable bundle so a
-strict non-empty subset can be selected without a fixed golden answer.
+"""Synthetic seer_base for V2. Golden has 12 eligible rows out of 200.
+Dynamic combines common clinical profiles with diverse boundary cases.
+Neither mode uses patient data.
 """
 from __future__ import annotations
 
@@ -14,11 +10,31 @@ import sqlite3
 
 GOLDEN = 12
 TOTAL = 200
+DYNAMIC_TOTAL = 2000
+CLINICAL_CORE = 500
+
+_CORE_VALUES = {
+    "behavior_code_icd_o_3": ["3"],
+    "diagnostic_confirmation": ["1"],
+    "sequence_number": ["00"],
+    "monthsfromdiagnosisto_treatment": range(7),
+    "year_of_diagnosis": range(2005, 2021),
+    "survival_months": range(12, 61),
+    "rx_summ_surg_prim_site_1998": ["020", "021", "022", "040"],
+    "primary_site": ["C509", "C349", "C619", "C189", "C209", "C250", "C169", "C649", "C449"],
+    "histologic_type_icd_o_3": ["8500", "8140", "8310", "8720"],
+    "combined_summary_stage_2004": ["1", "2", "3", "4"],
+    "derivedajccstagegroup7thed2010": ["100", "200", "300", "310"],
+    "radiation_recode": ["1", "2", "3", "4"],
+    "radiation_sequence_with_surgery": ["2", "3", "4"],
+    "rx_summ_systemic_sur_seq_2007": ["2", "3", "4"],
+}
 
 SURGERY_CODES = ["020", "021", "022"]
 EOD_CODES = ["10", "20", "30", "40"]
 
 _DYNAMIC_NUMERIC_OVERRIDES = {
+    "survival_months": [0, 1, 6, 12, 24, 60, 120, 9998],
     "age_at_diagnosis": list(range(40, 86)) + list(range(25, 40)),
     "monthsfromdiagnosisto_treatment": list(range(0, 25)),
     "year_of_diagnosis": list(range(1998, 2023)),
@@ -182,21 +198,12 @@ def _sentinel_options(parsed_values: list, base: list, numeric: bool) -> list:
     return options
 
 
-def _numeric_override_ok(override: list, values: list, ranges: list) -> bool:
+def _allowed_values(preferred, values, ranges):
     if not values and not ranges:
-        return True
-    value_set = {str(value) for value in values}
-    for item in override:
-        try:
-            number = float(item)
-        except (TypeError, ValueError):
-            return False
-        allowed = any(lo <= number <= hi for lo, hi in ranges)
-        if str(item) in value_set:
-            allowed = True
-        if not allowed:
-            return False
-    return True
+        return list(preferred)
+    codes = set(values)
+    return [v for v in preferred if str(v) in codes or (
+        str(v).isdigit() and any(lo <= int(v) <= hi for lo, hi in ranges))]
 
 
 def _is_numeric(item):
@@ -213,7 +220,7 @@ def _plan_for_column(name: str, item: dict):
     numeric = _is_numeric(item)
     overrides = _DYNAMIC_NUMERIC_OVERRIDES if numeric else _DYNAMIC_CATEGORICAL_OVERRIDES
     preferred = overrides.get(lowered, [])
-    if preferred and _numeric_override_ok(preferred, values, ranges):
+    if preferred and _allowed_values(preferred, values, ranges) == preferred:
         base = list(preferred)
     elif numeric:
         base = [int(v) for v in _categorical_values(values, ranges)
@@ -224,26 +231,45 @@ def _plan_for_column(name: str, item: dict):
     else:
         base = _categorical_values(values, ranges)
     sentinels = _sentinel_options(values, base, numeric)
-    return base, sentinels
+    core = _clinical_values(lowered, numeric, base, values, ranges)
+    if numeric:
+        # Include endpoints and sample across wide ranges, even with overrides.
+        base = list(dict.fromkeys(base + [n for pair in ranges for n in pair]))
+    return core, base, sentinels, ranges if numeric else []
 
 
-def _dynamic_rows(columns: list, items: dict, seed: int) -> list:
+def _clinical_values(key, numeric, base, values, ranges):
+    preferred = _CORE_VALUES.get(key)
+    if key.startswith("vitalstatus"):
+        preferred = ["1"]
+    elif key.startswith("age") and numeric:
+        preferred = range(45, 79)
+    elif "tumorsize" in key.replace("_", "") and numeric:
+        preferred = range(15, 61)
+    if preferred:
+        allowed = _allowed_values(preferred, values, ranges)
+        if allowed:
+            return allowed
+    # Bundles have no frequencies. Use dictionary order as a stable proxy.
+    known = [v for v in base if str(v).strip() and not _SENTINEL_RE.fullmatch(str(v))]
+    return (known or base)[:4]
+
+
+def _dynamic_rows(columns: list, items: dict, seed: int):
     rng = random.Random(seed)
-    plans = {name: _plan_for_column(name, items.get(name) or {}) for name in columns}
-    rows = []
-    for index in range(TOTAL):
-        row = {}
-        for name in columns:
-            base, sentinels = plans[name]
-            # Keep one deterministic reference row, then vary columns independently.
-            if index and (index - 1) % len(base) == 0:
-                rng.shuffle(base)
-            value = base[(index - 1) % len(base)] if index else base[0]
-            if index > 0 and sentinels and rng.random() < 0.04:
-                value = rng.choice(sentinels)
-            row[name] = value
-        rows.append(row)
-    return rows
+    samples = []
+    diverse_count = DYNAMIC_TOTAL - CLINICAL_CORE
+    for name in columns:
+        core, base, sentinels, ranges = _plan_for_column(name, items[name])
+        column = rng.choices(core, k=CLINICAL_CORE)
+        for lo, hi in ranges:
+            if hi - lo > 120:
+                base.extend(rng.choices(range(lo, hi + 1), k=32))
+        column.extend(rng.choices(base, k=diverse_count))
+        for i in rng.sample(range(CLINICAL_CORE, DYNAMIC_TOTAL), diverse_count // 25):
+            column[i] = rng.choice(sentinels)
+        samples.append(column)
+    return zip(*samples)
 
 
 def _resolve_mode(data_dict: dict) -> str:
@@ -287,24 +313,24 @@ def build(bundle: dict, data_dict: dict = None, seed: int = 7) -> dict:
     conn = sqlite3.connect(":memory:")
     definitions = ['"' + c.replace('"', '""') + '" ' + types[c] for c in columns]
     conn.execute("CREATE TABLE seer_base (" + ", ".join(definitions) + ")")
+    placeholders = ", ".join("?" for _ in columns)
+    insert = f"INSERT INTO seer_base VALUES ({placeholders})"
     if mode == "dynamic":
-        rows = _dynamic_rows(columns, items, seed)
+        conn.executemany(insert, _dynamic_rows(columns, items, seed))
     else:
         rows = []
         for i in range(GOLDEN):
             rows.append(_golden_row(i))
         for i in range(TOTAL - GOLDEN):
             rows.append(_decoy_row(i + GOLDEN))
-    placeholders = ", ".join("?" for _ in columns)
-    for row in rows:
-        conn.execute(f"INSERT INTO seer_base VALUES ({placeholders})",
-                     [row.get(c) for c in columns])
+        for row in rows:
+            conn.execute(insert, [row.get(c) for c in columns])
     conn.commit()
     if mode == "dynamic":
         return {
             "conn": conn,
             "columns": columns,
-            "rows": len(rows),
+            "rows": DYNAMIC_TOTAL,
             "expected": None,
             "mode": "dynamic",
         }

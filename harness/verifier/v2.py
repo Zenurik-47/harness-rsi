@@ -13,9 +13,12 @@ from .v0 import _function_errors
 from ..sqlparse import parse_sql
 from ..sqlparse import nodes as N
 
-TIME_VARS = {"monthsfromdiagnosisto_treatment", "survival_months"}
+TREATMENT_DELAY_VARS = {"monthsfromdiagnosisto_treatment"}
+SURVIVAL_VARS = {"survival_months"}
+TIME_VARS = TREATMENT_DELAY_VARS | SURVIVAL_VARS
 YEAR_VARS = {"year_of_diagnosis"}
 MONTH_LIMIT = 24  # dictionary: months from diagnosis to treatment is blank above 24
+SURVIVAL_LIMIT = 9998
 YEAR_MIN, YEAR_MAX = 1975, 2030
 DURATION_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(day|week|month|year)s?", re.IGNORECASE)
 UNIT_DAYS = {"day": 1.0, "week": 7.0, "month": 30.44, "year": 365.25}
@@ -46,15 +49,15 @@ def _time_predicates(query):
         for pred in N.iter_predicates(where):
             if isinstance(pred, N.Between) and isinstance(pred.operand, N.Col):
                 if pred.operand.name.lower() in TIME_VARS | YEAR_VARS:
-                    out.append((pred.operand.name.lower(), pred.lo, pred.hi))
+                    out.append((pred.operand.name.lower(), pred.lo, pred.hi, "BETWEEN"))
             elif isinstance(pred, N.Cmp) and isinstance(pred.left, N.Col) \
                     and isinstance(pred.right, N.Lit):
                 if pred.left.name.lower() in TIME_VARS | YEAR_VARS:
-                    out.append((pred.left.name.lower(), pred.right, pred.right))
+                    out.append((pred.left.name.lower(), pred.right, pred.right, pred.op))
             elif isinstance(pred, N.Cmp) and isinstance(pred.right, N.Col) \
                     and isinstance(pred.left, N.Lit):
                 if pred.right.name.lower() in TIME_VARS | YEAR_VARS:
-                    out.append((pred.right.name.lower(), pred.left, pred.left))
+                    out.append((pred.right.name.lower(), pred.left, pred.left, FLIP_OP.get(pred.op, pred.op)))
     return out
 
 
@@ -273,19 +276,20 @@ def run_v2(task: dict, prepared: dict, criteria: list, data_dict: dict = None) -
         verdict.add("TIME.WINDOW", "skip", "no diagnosis-to-treatment time window in SQL")
     else:
         problems = []
-        for col, lo, hi in temporal:
+        for col, lo, hi, op in temporal:
             bounds = [_numeric_value(_lit_value(b)) for b in (lo, hi)]
             if None in bounds:
                 problems.append(f"{col} requires numeric time bounds")
                 continue
-            if col in TIME_VARS:
-                if any(isinstance(b, (int, float)) and (b < 0 or b > MONTH_LIMIT)
-                       for b in bounds):
-                    problems.append(f"{col} window {bounds} outside 0-{MONTH_LIMIT} months")
-            elif col in YEAR_VARS:
-                if any(isinstance(b, (int, float)) and not (YEAR_MIN <= b <= YEAR_MAX)
-                       for b in bounds):
-                    problems.append(f"{col} window {bounds} outside {YEAR_MIN}-{YEAR_MAX}")
+            if col in YEAR_VARS:
+                lower, upper = YEAR_MIN, YEAR_MAX
+            else:
+                lower = 0
+                upper = SURVIVAL_LIMIT if col in SURVIVAL_VARS else MONTH_LIMIT
+            if (any(not lower <= b <= upper for b in bounds)
+                    or (op == ">" and bounds[0] == upper)
+                    or (op == "<" and bounds[0] == lower)):
+                problems.append(f"{col} {op} {bounds} outside {lower}-{upper}")
         if problems:
             verdict.add("TIME.WINDOW", "fail", "; ".join(problems), code="TIME.WINDOW")
         else:

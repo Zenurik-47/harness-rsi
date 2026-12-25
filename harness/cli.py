@@ -192,7 +192,7 @@ def cmd_l3_split(args) -> int:
     from .l3.split import build_split_manifest
     manifest = build_split_manifest(
         args.src, args.out,
-        per_split=int(args.per_split), seed=int(args.seed))
+        per_split=int(args.per_split), seed=int(args.seed), mode=args.mode)
     summary = {
         "out": str(args.out),
         "per_split": int(args.per_split),
@@ -351,7 +351,8 @@ def main(argv=None) -> int:
 
     p_l3_split = p_l3_sub.add_parser(
         "split", help="build disjoint selftest/dev/holdout split manifest")
-    p_l3_split.add_argument("--src", required=True, help="standard.jsonl path")
+    p_l3_split.add_argument("--src", help="standard.jsonl path (required in standard mode)")
+    p_l3_split.add_argument("--mode", choices=["standard", "seer-oncology"], default="standard")
     p_l3_split.add_argument("--out", required=True, help="output split manifest JSON")
     p_l3_split.add_argument("--per-split", type=int, default=6)
     p_l3_split.add_argument("--seed", type=int, default=42)
@@ -383,4 +384,6 @@ def main(argv=None) -> int:
     p_l3_run.set_defaults(func=cmd_l3_run)
 
     args = parser.parse_args(argv)
+    if args.func == cmd_l3_split and args.mode == "standard" and not args.src:
+        parser.error("--src is required in standard mode")
     return args.func(args)

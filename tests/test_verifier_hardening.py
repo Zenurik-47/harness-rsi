@@ -217,7 +217,7 @@ def hardening_dynamic_dataset_and_v2_cohort_bounds():
     assert golden["mode"] == "golden" and golden["expected"] == 12
     dynamic = build_dataset(bundle(), {"expected_eligible": None})
     assert dynamic["mode"] == "dynamic"
-    assert dynamic["rows"] == 200
+    assert dynamic["rows"] == 2000
     assert dynamic["expected"] is None
     criteria = task()["criteria"]
 
@@ -227,7 +227,7 @@ def hardening_dynamic_dataset_and_v2_cohort_bounds():
     ok_finding = _find(ok_verdict, "COHORT.NONEMPTY")
     assert ok_finding.status == "pass", (ok_verdict.summary(), ok_finding.message)
     count = ok_finding.where.get("count", 0)
-    assert 1 <= count < 200, count
+    assert 1 <= count < 2000, count
 
     zero_verdict = run_v2(
         {"protocol": protocol(),
@@ -310,6 +310,72 @@ def hardening_dynamic_restricted_domains():
             db["conn"].close()
 
     rows = sample()
-    assert len(rows) == 200 and rows == sample()
+    assert len(rows) == 2000 and rows == sample()
     for column, expected in zip(zip(*rows), ({"1", "2"}, {5, 6, 7, 12, 13, 14}, {10, 11, 12})):
         assert set(column) - {None} == expected
+
+
+@test
+def hardening_separate_temporal_domains():
+    db = build_dataset(bundle(), {"expected_eligible": None})
+    try:
+        for predicate, expected in [
+            ("Survival_months BETWEEN 7 AND 9998", "pass"),
+            ("Survival_months <= 9999", "fail"),
+            ("Monthsfromdiagnosisto_treatment <= 24", "pass"),
+            ("Monthsfromdiagnosisto_treatment > 24", "fail"),
+            ("24 < Monthsfromdiagnosisto_treatment", "fail"),
+            ("Year_of_diagnosis BETWEEN 1975 AND 2030", "pass"),
+            ("Year_of_diagnosis >= 2031", "fail"),
+        ]:
+            verdict = run_v2({"t4_sql": "SELECT * FROM seer_base WHERE " + predicate},
+                             db, [], {"followup_months": 24})
+            assert _find(verdict, "TIME.WINDOW").status == expected, predicate
+    finally:
+        db["conn"].close()
+
+
+@test
+def hardening_distinct_like_comparison_precedence():
+    from harness.sqlparse import nodes as N
+    query, errors, _ = parse_sql(
+        "SELECT DISTINCT * FROM seer_base WHERE Primary_Site LIKE 'C5%' "
+        "AND Primary_Site not like 'C50_'")
+    assert not errors, errors
+    assert query.final.cols == "*" and query.final.where.op == "AND"
+    comparisons = query.final.where.items
+    assert all(isinstance(p, N.Cmp) for p in comparisons)
+    assert [p.op for p in comparisons] == ["LIKE", "NOT LIKE"]
+    sql = fixture("t4_ok.sql").replace("Sex = '2'", "Sex LIKE '2%' OR Sex NOT LIKE '2%'")
+    verdict = run_v1({"t4_sql": sql}, bundle(), task()["criteria"], dictionary())
+    assert _find(verdict, "COVERAGE.CRITERIA").status == "fail"
+    assert _find(verdict, "CODE.DOMAIN").status != "fail"
+
+
+@test
+def hardening_dynamic_ten_clinical_criteria():
+    import json
+    from .helpers import ROOT
+    fields = {"Sex", "Age_at_diagnosis", "Year_of_diagnosis", "Survival_months",
+              "Diagnostic_Confirmation", "Sequence_number", "Behavior_code_ICD_O_3",
+              "Vitalstatusrecodestudycutoffus", "Monthsfromdiagnosisto_treatment",
+              "Tumor_Size_Summary_2016"}
+    data = json.loads((ROOT / "knowledge/seer_vars.json").read_text(encoding="utf8"))
+    variables = [v for v in data["variables"] if v["sql_name"] in fields]
+    sql = """SELECT count(*) FROM seer_base WHERE Sex = '2'
+        AND Age_at_diagnosis BETWEEN 50 AND 75 AND Year_of_diagnosis >= 2010
+        AND Survival_months BETWEEN 7 AND 9998 AND Diagnostic_Confirmation = '1'
+        AND Sequence_number = '00' AND Behavior_code_ICD_O_3 = '3'
+        AND Vitalstatusrecodestudycutoffus = '1'
+        AND Monthsfromdiagnosisto_treatment BETWEEN 0 AND 6
+        AND Tumor_Size_Summary_2016 BETWEEN 15 AND 50"""
+    for seed in (7, 42, 123):
+        db = build_dataset({"variables": variables}, {"expected_eligible": None}, seed)
+        conn = db["conn"]
+        try:
+            assert conn.execute("SELECT count(*) FROM seer_base").fetchone() == (2000,)
+            assert 1 <= conn.execute(sql).fetchone()[0] < 2000
+            assert conn.execute(sql + " AND rowid <= 500").fetchone()[0] > 0
+            assert conn.execute(sql + " AND Sex = '1'").fetchone() == (0,)
+        finally:
+            conn.close()

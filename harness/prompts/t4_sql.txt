@@ -14,7 +14,7 @@ Hard constraints:
 4. no ellipsis; list every value, or use BETWEEN lo AND hi
 5. code values are quoted strings and keep leading zeros, e.g. '020'
 6. at most 12 CTEs; the final query is SELECT * FROM <last_cte>;
-7. do NOT use CAST() or any non-whitelist function; only julianday() and date() are allowed
+7. ONLY julianday() and date() functions are allowed; do NOT use CAST(), TRIM(), LTRIM(), RTRIM(), COALESCE(), SUBSTR(), CASE WHEN, or subqueries
 
 {{L3_LEARNED_CONSTRAINTS}}
 Output SQL only, no explanation.

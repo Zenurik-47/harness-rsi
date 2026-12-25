@@ -1,9 +1,4 @@
-"""Build a disjoint selftest/dev/holdout split manifest from standard.jsonl.
-
-Only ``standard.jsonl`` (held-out test items) is used as the source.  Trials
-with at least two treatment arms are eligible; two-arm oncology trials are
-prioritised so the default 6/6/6 smoke split is 100% oncology.
-"""
+"""Build disjoint L3 splits from standard.jsonl or curated SEER comparisons."""
 from __future__ import annotations
 
 import hashlib
@@ -15,6 +10,12 @@ from pathlib import Path
 ONCOLOGY_RE = re.compile(
     r"\b(?:cancer|carcinoma|tumou?r|lymphoma|leukemia|melanoma|sarcoma|"
     r"myeloma|glioma|oncology|neoplasm|adenocarcinoma|malignant)\w*\b",
+    re.IGNORECASE,
+)
+
+NON_CLINICAL_RE = re.compile(
+    r"\b(?:behaviou?ral\w*|apps?|mobile applications?|smartphone\w*|vr|virtual reality|"
+    r"educat\w*|surveys?|wrist[- ](?:ganglion[- ])?cysts?|ipads?|questionnaires?)\b",
     re.IGNORECASE,
 )
 
@@ -152,7 +153,8 @@ def _is_oncology(question: str, protocol: dict, treatments: list) -> bool:
         question or "",
         str(protocol.get("question") or ""),
     ]
-    return bool(ONCOLOGY_RE.search(" ".join(parts)))
+    return bool(ONCOLOGY_RE.search(" ".join(parts))) and not NON_CLINICAL_RE.search(
+        " ".join(parts + treatments))
 
 
 def _load_candidates(src_path: Path) -> list:
@@ -204,9 +206,72 @@ def _dedupe_candidates(candidates: list) -> list:
     return out
 
 
+# Each site has three independent comparisons. Use recorded treatment and
+# sequence fields, avoiding drug-specific exposure and inferred negative codes.
+_SEER_TASKS = {
+    "Breast": [
+        ("early-stage breast cancer", "surgery followed by beam radiation", "surgery followed by brachytherapy"),
+        ("localized breast cancer", "breast surgery followed by radiation", "breast surgery followed by systemic therapy"),
+        ("stage III breast cancer", "systemic therapy before breast surgery", "systemic therapy after breast surgery"),
+    ],
+    "Non-Small Cell Lung Cancer": [
+        ("stage I non-small cell lung cancer", "lung resection", "beam radiation"),
+        ("localized non-small cell lung cancer", "local tumor destruction", "beam radiation"),
+        ("stage III non-small cell lung cancer", "chemotherapy with radiation", "chemotherapy with surgery"),
+    ],
+    "Prostate": [
+        ("localized prostate cancer", "prostatectomy", "beam radiation"),
+        ("stage II prostate cancer", "brachytherapy", "beam radiation"),
+        ("regional prostate cancer", "prostatectomy followed by radiation", "combined external and internal radiation"),
+    ],
+    "Colorectal": [
+        ("stage III colon adenocarcinoma", "systemic therapy before colectomy", "systemic therapy after colectomy"),
+        ("stage II rectal cancer", "radiation before surgery", "radiation after surgery"),
+        ("localized rectal adenocarcinoma", "local excision", "rectal resection"),
+    ],
+    "Pancreatic/Gastric": [
+        ("regional pancreatic adenocarcinoma", "systemic therapy before pancreatic resection", "systemic therapy after pancreatic resection"),
+        ("localized gastric cancer", "local gastric tumor destruction", "gastric resection"),
+        ("stage III gastric adenocarcinoma", "radiation before gastrectomy", "radiation after gastrectomy"),
+    ],
+    "Renal/Melanoma": [
+        ("localized renal cell carcinoma", "local tumor destruction", "renal resection"),
+        ("regional renal cell carcinoma", "systemic therapy before nephrectomy", "systemic therapy after nephrectomy"),
+        ("regional cutaneous melanoma", "systemic therapy before melanoma surgery", "systemic therapy after melanoma surgery"),
+    ],
+}
+
+
+def build_seer_oncology_split(out_path, per_split=6, seed=42):
+    if int(per_split) != len(_SEER_TASKS):
+        raise ValueError("seer-oncology requires --per-split 6 (one task per site)")
+    rng = random.Random(int(seed))
+    groups = {name: [] for name in ("selftest", "dev", "holdout")}
+    for site_index, (site, comparisons) in enumerate(_SEER_TASKS.items()):
+        order = list(enumerate(comparisons))
+        rng.shuffle(order)
+        for group, (index, (disease, arm_a, arm_b)) in zip(groups.values(), order):
+            outcome = "cancer-specific" if index == 1 else "overall"
+            group.append({
+                "source_index": 3 * site_index + index,
+                "site": site,
+                "disease": disease,
+                "treatments": [arm_a, arm_b],
+                "question": (f"Among patients with {disease}, how does {arm_a} compare "
+                             f"with {arm_b} for {outcome} survival at 24 months?"),
+                "is_oncology": True,
+            })
+    return _write_manifest(groups, "seer-oncology", out_path, int(per_split), seed)
+
+
 def build_split_manifest(src_jsonl: str, out_path: str,
-                         per_split: int = 6, seed: int = 42) -> dict:
-    """Build a disjoint train/dev/holdout manifest anchored on standard.jsonl."""
+                         per_split: int = 6, seed: int = 42, mode="standard") -> dict:
+    if mode == "seer-oncology":
+        return build_seer_oncology_split(out_path, per_split, seed)
+    if mode != "standard":
+        raise ValueError(f"unknown split mode: {mode}")
+    if not src_jsonl:
+        raise ValueError("--src is required in standard mode")
     per_split = int(per_split)
     if per_split < 1:
         raise ValueError("per_split must be >= 1")
@@ -236,14 +301,19 @@ def build_split_manifest(src_jsonl: str, out_path: str,
     for offset, item in enumerate(selected):
         split_items[split_names[offset % 3]].append(item)
 
+    return _write_manifest(split_items, src_jsonl, out_path, per_split, seed)
+
+
+def _write_manifest(split_items, source, out_path, per_split, seed):
     prefixes = {"selftest": "st", "dev": "dev", "holdout": "ho"}
     splits = {}
-    for name in split_names:
+    for name in split_items:
         tasks = []
         for number, item in enumerate(split_items[name], start=1):
             tasks.append({
                 "task_id": f"l3_{prefixes[name]}_{number:02d}",
                 "scenario": "L3",
+                **({"site": item["site"]} if "site" in item else {}),
                 "disease": item["disease"],
                 "treatments": list(item["treatments"]),
                 "question": item["question"],
@@ -256,7 +326,7 @@ def build_split_manifest(src_jsonl: str, out_path: str,
 
     payload = {
         "version": "1.0",
-        "source": str(src_jsonl),
+        "source": str(source),
         "seed": int(seed),
         "per_split": per_split,
         "splits": splits,

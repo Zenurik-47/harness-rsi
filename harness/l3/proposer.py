@@ -277,7 +277,11 @@ def _backend_proposer_tool(backend) -> str:
 
 
 def _build_proposer_prompt(parent_state: dict, failure_digest: dict,
-                           n_candidates: int, gen: int) -> str:
+                           n_candidates: int, gen: int, rejected_history=None) -> str:
+    feedback = ""
+    if rejected_history:
+        feedback = ("\n\nPrior rejected candidates (DO NOT repeat these mistakes):\n"
+                    + json.dumps(rejected_history[-8:], ensure_ascii=False, separators=(",", ":")))
     schema = {
         "candidate_id": f"gen{gen}_cand1",
         "rationale": "why this patch addresses the digest failures",
@@ -303,6 +307,8 @@ def _build_proposer_prompt(parent_state: dict, failure_digest: dict,
         "- Return a JSON array of exactly "
         f"{n_candidates} candidate objects (generation {gen}).\n"
         "- Every candidate has candidate_id, rationale and 1 to 3 ops.\n"
+        "- Prefer focused 1–2 atomic ops per candidate. Never bundle 3 unrelated changes.\n"
+        "- SQL functions: ONLY julianday() and date() — NEVER suggest TRIM, LTRIM, RTRIM, CAST, SUBSTR, COALESCE.\n"
         "- Every op MUST cite a failure_code and only episode_ids showing that code from "
         "failure_digest.samples in evidence.\n"
         "- Allowed targets: prompt_slot, routing_policy, t3_synonyms, param.\n"
@@ -319,6 +325,7 @@ def _build_proposer_prompt(parent_state: dict, failure_digest: dict,
         + json.dumps(parent_state, ensure_ascii=False, indent=2)
         + "\n\nDesensitised failure digest JSON:\n"
         + json.dumps(failure_digest, ensure_ascii=False, indent=2)
+        + feedback
         + "\n\nPatch schema example:\n"
         + json.dumps(schema, ensure_ascii=False, indent=2)
         + "\n\nReturn JSON only."
@@ -326,13 +333,13 @@ def _build_proposer_prompt(parent_state: dict, failure_digest: dict,
 
 
 def propose_candidates(parent_state: dict, failure_digest: dict, backend,
-                       n_candidates: int = 2, gen: int = 1) -> list:
+                       n_candidates: int = 2, gen: int = 1, rejected_history=None) -> list:
     """Ask the backend for ``n_candidates`` patches and parse them robustly."""
     if backend is None:
         raise ValueError("propose_candidates requires a backend")
     prompt = _build_proposer_prompt(
         parent_state or {}, failure_digest or {},
-        int(n_candidates), int(gen))
+        int(n_candidates), int(gen), rejected_history)
     ctx = TaskContext()
     ctx.extra["proposer"] = True
     ctx.extra["generation"] = int(gen)

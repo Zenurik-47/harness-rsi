@@ -3,7 +3,7 @@ from __future__ import annotations
 
 KEYWORDS = {
     "WITH", "AS", "SELECT", "FROM", "WHERE", "AND", "OR", "NOT",
-    "IN", "BETWEEN", "IS", "NULL", "TRUE", "FALSE",
+    "LIKE", "DISTINCT", "IN", "BETWEEN", "IS", "NULL", "TRUE", "FALSE",
 }
 
 OPERATORS = ["!=", "<>", "<=", ">=", "==", "=", "<", ">", "+", "-", "*", "/"]

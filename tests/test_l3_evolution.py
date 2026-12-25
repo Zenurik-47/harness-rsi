@@ -537,3 +537,71 @@ def l3_holdout_filter_and_http_proposer_routes():
             assert http._model(tool) == "remote"
             assert http._base(tool) == "https://example.org"
             assert http._key_env(tool) == "REMOTE_KEY"
+
+
+@test
+def l3_seer_stratified_disjoint_manifest():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "seer.json"
+        manifest = build_split_manifest(None, path, mode="seer-oncology")
+        assert manifest == build_split_manifest(None, path, mode="seer-oncology")
+        assert manifest == json.loads(path.read_text(encoding="utf8"))
+        assert set(manifest["splits"]) == {"selftest", "dev", "holdout"}
+        tasks = []
+        for group in manifest["splits"].values():
+            assert len(group) == 6
+            assert {task["site"] for task in group} == {
+                "Breast", "Non-Small Cell Lung Cancer", "Prostate", "Colorectal",
+                "Pancreatic/Gastric", "Renal/Melanoma"}
+            for task in group:
+                assert task["is_oncology"] and len(set(task["treatments"])) == 2
+                assert "survival at 24 months" in task["question"]
+            tasks.extend(group)
+        for key in ("task_id", "question", "source_index", "disease"):
+            assert len({task[key] for task in tasks}) == 18
+        assert len({frozenset(task["treatments"]) for task in tasks}) == 18
+
+
+@test
+def l3_standard_nonclinical_priority_filter():
+    from harness.l3.split import _is_oncology
+    for term in ("behavioral", "mobile app", "VR", "education", "survey",
+                 "wrist-cyst", "iPad", "questionnaire"):
+        assert not _is_oncology("breast cancer", {}, [term, "control"])
+    assert _is_oncology("breast cancer", {}, ["surgery", "radiation"])
+
+
+@test
+def l3_proposer_rejection_feedback_across_generations():
+    class RecordingProposer(_MockBackend):
+        def __init__(self):
+            super().__init__()
+            self.prompts = []
+
+        def generate(self, tool, prompt, ctx=None, repair=None):
+            self.prompts.append(prompt)
+            result = super().generate(tool, prompt, ctx, repair)
+            patches = json.loads(result["output"])
+            patches[0]["ops"][0]["path"] = "invalid.txt"
+            patches[1]["ops"][0]["value"] = "ineffective change"
+            return {"output": patches}
+
+    proposer = RecordingProposer()
+    with tempfile.TemporaryDirectory() as tmp:
+        groups = {name: [{"task_id": name, "question": "breast cancer " + name,
+                          "disease": "breast cancer", "treatments": ["surgery", "radiation"],
+                          "scenario": "L3", "criteria": []}]
+                  for name in ("selftest", "dev", "holdout")}
+        result = run_l3({"splits": groups}, out_dir=tmp, generations=2, candidates=2,
+                        backend_name="scripted", allow_mock=True, backend=_MockBackend(),
+                        proposer_backend=proposer)
+    first, second = proposer.prompts
+    header = "Prior rejected candidates (DO NOT repeat these mistakes):"
+    assert header not in first and header in second
+    assert "ONLY julianday() and date()" in first and "1–2 atomic ops" in first
+    history, _ = json.JSONDecoder().raw_decode(second.split(header)[1].lstrip())
+    assert len(history) == 2
+    for entry, recorded in zip(history, result["archive"]):
+        for key in ("generation", "candidate_id", "decision", "detail"):
+            assert entry[key] == recorded[key]
+        assert entry["ops_summary"] and entry["decision"].startswith("REJECT.")
